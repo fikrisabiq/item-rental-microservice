@@ -1,0 +1,35 @@
+{
+  "port": 8002,
+  "appName": "item-service",
+  "appEnv": "local",
+  "signatureKey": "",
+  "allowedOrigins": [
+    "http://localhost:3000"
+  ],
+  "database": {
+    "host": "localhost",
+    "port": 5432,
+    "name": "",
+    "username": "",
+    "password": "",
+    "maxOpenConnections": 10,
+    "maxLifeTimeConnection": 10,
+    "maxIdleConnections": 10,
+    "maxIdleTime": 10
+  },
+  "rateLimiterMaxRequest": 1000,
+  "rateLimiterTimeSecond": 60,
+  "internalService": {
+    "user": {
+      "host": "http://localhost:8001",
+      "signatureKey": ""
+    }
+  },
+  "r2": {
+    "accountID": "",
+    "accessKeyID": "",
+    "secretAccessKey": "",
+    "bucketName": "",
+    "publicURL": ""
+  }
+}

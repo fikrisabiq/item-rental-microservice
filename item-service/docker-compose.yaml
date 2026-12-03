@@ -1,0 +1,9 @@
+name: item-rental-app
+services:
+  item-service:
+    container_name: item-service
+    image:
+    ports:
+      - "8002:8002"
+    env_file:
+      - .env

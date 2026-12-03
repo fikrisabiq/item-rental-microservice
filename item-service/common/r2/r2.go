@@ -1,0 +1,104 @@
+package r2
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsConfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/sirupsen/logrus"
+)
+
+type R2Config struct {
+	AccountID       string
+	AccessKeyID     string
+	SecretAccessKey string
+	BucketName      string
+	PublicURL       string
+}
+
+type R2Client struct {
+	config R2Config
+	client *s3.Client
+}
+
+type IR2Client interface {
+	UploadFile(ctx context.Context, filename string, data []byte) (string, error)
+	DeleteFile(ctx context.Context, key string) error
+}
+
+func NewR2Client(cfg R2Config) (IR2Client, error) {
+	awsCfg, err := awsConfig.LoadDefaultConfig(
+		context.Background(),
+		awsConfig.WithCredentialsProvider(
+			credentials.NewStaticCredentialsProvider(cfg.AccessKeyID, cfg.SecretAccessKey, ""),
+		),
+		awsConfig.WithRegion("auto"),
+	)
+	if err != nil {
+		logrus.Errorf("failed to load cloudflare r2 config: %v", err)
+		return nil, err
+	}
+
+	endpoint := fmt.Sprintf("https://%s.r2.cloudflarestorage.com", cfg.AccountID)
+	s3Client := s3.NewFromConfig(awsCfg, func(o *s3.Options) {
+		o.BaseEndpoint = aws.String(endpoint)
+	})
+
+	return &R2Client{
+		config: cfg,
+		client: s3Client,
+	}, nil
+}
+
+func (r *R2Client) UploadFile(ctx context.Context, filename string, data []byte) (string, error) {
+	const timeoutInSeconds = 60
+
+	uploadCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutInSeconds)*time.Second)
+	defer cancel()
+
+	cleanKey := strings.TrimLeft(filename, "/")
+	contentType := http.DetectContentType(data)
+
+	_, err := r.client.PutObject(uploadCtx, &s3.PutObjectInput{
+		Bucket:      aws.String(r.config.BucketName),
+		Key:         aws.String(cleanKey),
+		Body:        bytes.NewReader(data),
+		ContentType: aws.String(contentType),
+	})
+	if err != nil {
+		logrus.Errorf("failed to upload file to cloudflare r2: %v", err)
+		return "", err
+	}
+
+	if r.config.PublicURL != "" {
+		return fmt.Sprintf("%s/%s", strings.TrimRight(r.config.PublicURL, "/"), cleanKey), nil
+	}
+
+	return fmt.Sprintf("https://%s.r2.cloudflarestorage.com/%s/%s", r.config.AccountID, r.config.BucketName, cleanKey), nil
+}
+
+func (r *R2Client) DeleteFile(ctx context.Context, key string) error {
+	const timeoutInSeconds = 30
+
+	deleteCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutInSeconds)*time.Second)
+	defer cancel()
+
+	cleanKey := strings.TrimLeft(key, "/")
+	_, err := r.client.DeleteObject(deleteCtx, &s3.DeleteObjectInput{
+		Bucket: aws.String(r.config.BucketName),
+		Key:    aws.String(cleanKey),
+	})
+	if err != nil {
+		logrus.Errorf("failed to delete file from cloudflare r2: %v", err)
+		return err
+	}
+
+	return nil
+}

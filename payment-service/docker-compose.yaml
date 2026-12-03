@@ -1,0 +1,9 @@
+name: item-rental-app
+services:
+  payment-service:
+    container_name: payment-service
+    image:
+    ports:
+      - "8003:8003"
+    env_file:
+      - .env
