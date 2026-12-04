@@ -3,15 +3,18 @@
   "appName": "user-service",
   "appEnv": "local",
   "signatureKey": "",
+  "allowedOrigins": [
+    "http://localhost:3000"
+  ],
   "database": {
     "host": "localhost",
     "port": 5432,
     "name": "",
     "username": "",
     "password": "",
-    "maxOpenConnection": 10,
-    "maxLifetimeConnection": 10,
-    "maxIdleConnection": 10,
+    "maxOpenConnections": 10,
+    "maxLifeTimeConnection": 10,
+    "maxIdleConnections": 10,
     "maxIdleTime": 10
   },
   "rateLimiterMaxRequest": 1000,

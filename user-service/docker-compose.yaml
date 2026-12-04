@@ -2,8 +2,14 @@ name: item-rental-app
 services:
   user-service:
     container_name: user-service
-    image:
+    build: .
     ports:
       - "8001:8001"
     env_file:
       - .env
+    networks:
+      - local-network
+
+networks:
+  local-network:
+    external: true

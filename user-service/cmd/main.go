@@ -63,16 +63,7 @@ var command = &cobra.Command{
 				Message: "Welcome to User Service",
 			})
 		})
-		router.Use(func(ctx *gin.Context) {
-			ctx.Writer.Header().Set("Access-Control-Allow-Origin", "*")
-			ctx.Writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, PATCH")
-			ctx.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, x-service-name, x-request-at, x-api-key")
-			if ctx.Request.Method == "OPTION" {
-				ctx.AbortWithStatus(204)
-				return
-			}
-			ctx.Next()
-		})
+		router.Use(corsMiddleware(config.Config.AllowedOrigins))
 
 		lmt := tollbooth.NewLimiter(
 			config.Config.RateLimiterMaxRequest,
@@ -86,7 +77,9 @@ var command = &cobra.Command{
 		route.Serve()
 
 		port := fmt.Sprintf(":%d", config.Config.Port)
-		router.Run(port)
+		if err := router.Run(port); err != nil {
+			panic(err)
+		}
 	},
 }
 
@@ -94,5 +87,29 @@ func Run() {
 	err := command.Execute()
 	if err != nil {
 		panic(err)
+	}
+}
+
+func corsMiddleware(allowedOrigins []string) gin.HandlerFunc {
+	allowedSet := make(map[string]struct{}, len(allowedOrigins))
+	for _, origin := range allowedOrigins {
+		allowedSet[origin] = struct{}{}
+	}
+
+	return func(c *gin.Context) {
+		origin := c.GetHeader("Origin")
+		if origin != "" {
+			if _, ok := allowedSet[origin]; ok {
+				c.Writer.Header().Set("Access-Control-Allow-Origin", origin)
+				c.Writer.Header().Set("Vary", "Origin")
+			}
+		}
+		c.Writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, PATCH")
+		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, x-service-name, x-request-at, x-api-key")
+		if c.Request.Method == http.MethodOptions {
+			c.AbortWithStatus(http.StatusNoContent)
+			return
+		}
+		c.Next()
 	}
 }

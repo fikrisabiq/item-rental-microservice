@@ -48,27 +48,29 @@ func (r *UserRepository) Register(ctx context.Context, req *dto.RegisterRequest)
 }
 
 func (r *UserRepository) Update(ctx context.Context, req *dto.UpdateRequest, uuidString string) (*models.User, error) {
-	uuid, err := uuid.Parse(uuidString)
-	if err != nil {
-		return nil, errWrap.WrapError(err)
-	}
-	user := models.User{
-		UUID:        uuid,
-		Name:        req.Name,
-		Username:    req.Username,
-		Password:    *req.Password,
-		PhoneNumber: req.PhoneNumber,
-		Email:       req.Email,
+	if _, err := uuid.Parse(uuidString); err != nil {
+		return nil, errWrap.WrapError(errConstant.ErrInvalidUUID)
 	}
 
-	err = r.db.WithContext(ctx).
+	updates := map[string]any{
+		"name":         req.Name,
+		"username":     req.Username,
+		"phone_number": req.PhoneNumber,
+		"email":        req.Email,
+	}
+	if req.Password != nil && *req.Password != "" {
+		updates["password"] = *req.Password
+	}
+
+	err := r.db.WithContext(ctx).
+		Model(&models.User{}).
 		Where("uuid = ?", uuidString).
-		Updates(&user).Error
+		Updates(updates).Error
 	if err != nil {
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 
-	return &user, nil
+	return r.FindByUUID(ctx, uuidString)
 }
 func (r *UserRepository) FindByUsername(ctx context.Context, username string) (*models.User, error) {
 	var user models.User

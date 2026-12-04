@@ -3,6 +3,7 @@ package middlewares
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
 	"net/http"
@@ -46,15 +47,16 @@ func RateLimiter(lmt *limiter.Limiter) gin.HandlerFunc {
 				Message: errConstant.ErrTooManyRequest.Error(),
 			})
 			c.Abort()
+			return
 		}
 		c.Next()
 	}
 }
 
 func extractBearerToken(token string) string {
-	arrayToken := strings.Split(token, " ")
-	if len(arrayToken) == 2 {
-		return arrayToken[1]
+	arrayToken := strings.SplitN(strings.TrimSpace(token), " ", 2)
+	if len(arrayToken) == 2 && strings.EqualFold(arrayToken[0], "Bearer") {
+		return strings.TrimSpace(arrayToken[1])
 	}
 	return ""
 }
@@ -69,25 +71,25 @@ func responseUnauthorized(c *gin.Context, message string) {
 func validateAPIKey(c *gin.Context) error {
 	apiKey := c.GetHeader(constants.XApiKey)
 	requestAt := c.GetHeader(constants.XRequestAt)
-	serviceName := c.GetHeader(constants.XserviceName)
+	serviceName := c.GetHeader(constants.XServiceName)
 	signatureKey := config.Config.SignatureKey
+
+	if signatureKey == "" || apiKey == "" || requestAt == "" || serviceName == "" {
+		return errConstant.ErrUnauthorized
+	}
 
 	validateKey := fmt.Sprintf("%s:%s:%s", serviceName, signatureKey, requestAt)
 	hash := sha256.New()
 	hash.Write([]byte(validateKey))
 	resultHash := hex.EncodeToString(hash.Sum(nil))
 
-	if apiKey != resultHash {
+	if subtle.ConstantTimeCompare([]byte(apiKey), []byte(resultHash)) != 1 {
 		return errConstant.ErrUnauthorized
 	}
 	return nil
 }
 
 func validateBearerToken(c *gin.Context, token string) error {
-	if !strings.Contains(token, "Bearer") {
-		return errConstant.ErrUnauthorized
-	}
-
 	tokenString := extractBearerToken(token)
 	if tokenString == "" {
 		return errConstant.ErrUnauthorized
@@ -103,13 +105,13 @@ func validateBearerToken(c *gin.Context, token string) error {
 		return jwtSecret, nil
 	})
 
-	if err != nil || !tokenJwt.Valid {
+	if err != nil || !tokenJwt.Valid || claims.User == nil {
 		return errConstant.ErrUnauthorized
 	}
 
 	userLogin := c.Request.WithContext(context.WithValue(c.Request.Context(), constants.UserLogin, claims.User))
 	c.Request = userLogin
-	c.Set(constants.Token, token)
+	c.Set(constants.Token, tokenString)
 	return nil
 }
 

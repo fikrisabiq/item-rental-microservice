@@ -1,6 +1,9 @@
 package seeder
 
 import (
+	"os"
+	"strings"
+	"user-service/config"
 	"user-service/constants"
 	"user-service/domain/models"
 
@@ -11,7 +14,20 @@ import (
 )
 
 func RunUserSeeder(db *gorm.DB) {
-	password, _ := bcrypt.GenerateFromPassword([]byte("admin123"), bcrypt.DefaultCost)
+	adminPassword := os.Getenv("SEED_ADMIN_PASSWORD")
+	if adminPassword == "" {
+		if !strings.EqualFold(config.Config.AppEnv, "local") {
+			logrus.Warn("SEED_ADMIN_PASSWORD is not set; skipping admin user seeder")
+			return
+		}
+		adminPassword = "admin123"
+	}
+
+	password, err := bcrypt.GenerateFromPassword([]byte(adminPassword), bcrypt.DefaultCost)
+	if err != nil {
+		logrus.Errorf("failed to hash seed admin password: %v", err)
+		panic(err)
+	}
 	user := models.User{
 		UUID:        uuid.New(),
 		Name:        "Administrator",
@@ -22,7 +38,7 @@ func RunUserSeeder(db *gorm.DB) {
 		RoleID:      constants.Admin,
 	}
 
-	err := db.FirstOrCreate(&user, models.User{Username: user.Username}).Error
+	err = db.FirstOrCreate(&user, models.User{Username: user.Username}).Error
 	if err != nil {
 		logrus.Errorf("failed to seed user: %v", err)
 		panic(err)

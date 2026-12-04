@@ -33,20 +33,18 @@ user-service
 
 > *Sesuaikan daftar endpoint di bawah ini dengan definisi aktual di folder `routes`.*
 
-### Auth (`/api/v1/auth`)
+### Auth & User (`/api/v1/auth`)
 - `POST /api/v1/auth/register` — Registrasi pengguna baru
 - `POST /api/v1/auth/login` — Login pengguna dan menghasilkan token JWT
-
-### User (`/api/v1/user`)
-- `GET /api/v1/user` — Detail profil pengguna yang sedang login
-- `GET /api/v1/user/:uuid` — Detail pengguna berdasarkan UUID
-- `PUT /api/v1/user/:uuid` — Perbarui data pengguna
+- `GET /api/v1/auth/user` — Detail profil pengguna yang sedang login *(Auth)*
+- `GET /api/v1/auth/:uuid` — Detail pengguna berdasarkan UUID *(Pemilik akun / Admin)*
+- `PUT /api/v1/auth/:uuid` — Perbarui data pengguna *(Pemilik akun / Admin)*
 
 ## Cara Setup
 
 1. Clone repositori ini.
 2. Jalankan `go mod tidy` untuk mengunduh seluruh dependensi.
-3. Salin `.config.json.example` menjadi `.config.json` dan sesuaikan konfigurasi database serta secret key.
+3. Salin `config.json.example` menjadi `config.json` dan sesuaikan konfigurasi database serta secret key.
 4. Opsional: salin `.env.example` menjadi `.env` jika ingin menjalankan layanan menggunakan Consul.
 
 ## Cara Menjalankan

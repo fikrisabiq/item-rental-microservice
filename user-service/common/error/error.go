@@ -23,7 +23,7 @@ func ErrValidationResponse(err error) (validationResponse []ValidationResponse) 
 			switch err.Tag() {
 			case "required":
 				validationResponse = append(validationResponse, ValidationResponse{
-					Field:   err.Tag(),
+					Field:   err.Field(),
 					Message: fmt.Sprintf("%s is required", err.Field()),
 				})
 			case "email":

@@ -8,10 +8,10 @@ import (
 	"user-service/constants"
 	errConstant "user-service/constants/error"
 	"user-service/domain/dto"
-	"user-service/domain/models"
 	"user-service/repositories"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -40,6 +40,10 @@ func (u *UserService) Login(ctx context.Context, req *dto.LoginRequest) (*dto.Lo
 	user, err := u.repository.GetUser().FindByUsername(ctx, req.Username)
 	if err != nil {
 		return nil, err
+	}
+
+	if err = bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(req.Password)); err != nil {
+		return nil, errConstant.ErrPasswordIncorrect
 	}
 
 	expirationTime := time.Now().Add(time.Duration(config.Config.JwtExpirationTime) * time.Minute).Unix()
@@ -78,11 +82,7 @@ func (u *UserService) isUsernameExist(ctx context.Context, username string) bool
 	if err != nil {
 		return false
 	}
-	if user != nil {
-		return false
-	}
-
-	return false
+	return user != nil
 }
 
 func (u *UserService) isEmailExist(ctx context.Context, email string) bool {
@@ -90,17 +90,12 @@ func (u *UserService) isEmailExist(ctx context.Context, email string) bool {
 	if err != nil {
 		return false
 	}
-	if user != nil {
-		return false
-	}
-
-	return false
+	return user != nil
 }
 
 func (u *UserService) Register(ctx context.Context, req *dto.RegisterRequest) (*dto.RegisterResponse, error) {
-	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
-	if err != nil {
-		return nil, err
+	if req.Password != req.ConfirmPassword {
+		return nil, errConstant.ErrPasswordDoesNotMatch
 	}
 
 	if u.isUsernameExist(ctx, req.Username) {
@@ -111,8 +106,9 @@ func (u *UserService) Register(ctx context.Context, req *dto.RegisterRequest) (*
 		return nil, errConstant.ErrEmailExist
 	}
 
-	if req.Password != req.ConfirmPassword {
-		return nil, errConstant.ErrPasswordDoesNotMatch
+	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+	if err != nil {
+		return nil, err
 	}
 
 	user, err := u.repository.GetUser().Register(ctx, &dto.RegisterRequest{
@@ -140,88 +136,85 @@ func (u *UserService) Register(ctx context.Context, req *dto.RegisterRequest) (*
 	return response, nil
 }
 
-func (u *UserService) Update(ctx context.Context, req *dto.UpdateRequest, uuid string) (*dto.UserResponse, error) {
-	var (
-		password                  string
-		checkUsername, checkEmail *models.User
-		hashedPassword            []byte
-		user, userResult          *models.User
-		err                       error
-		data                      dto.UserResponse
-	)
+func (u *UserService) authorizeUserAccess(ctx context.Context, targetUUID string) error {
+	userLogin, ok := ctx.Value(constants.UserLogin).(*dto.UserResponse)
+	if !ok || userLogin == nil {
+		return errConstant.ErrUnauthorized
+	}
+	if userLogin.UUID.String() != targetUUID && !strings.EqualFold(userLogin.Role, "admin") {
+		return errConstant.ErrForbidden
+	}
+	return nil
+}
 
-	user, err = u.repository.GetUser().FindByUUID(ctx, uuid)
+func (u *UserService) Update(ctx context.Context, req *dto.UpdateRequest, userUUID string) (*dto.UserResponse, error) {
+	if _, err := uuid.Parse(userUUID); err != nil {
+		return nil, errConstant.ErrInvalidUUID
+	}
+
+	if err := u.authorizeUserAccess(ctx, userUUID); err != nil {
+		return nil, err
+	}
+
+	user, err := u.repository.GetUser().FindByUUID(ctx, userUUID)
 	if err != nil {
 		return nil, err
 	}
 
-	isUsernameExist := u.isUsernameExist(ctx, req.Username)
-	if isUsernameExist && user.Username != req.Username {
-		checkUsername, err = u.repository.GetUser().FindByUsername(ctx, req.Username)
-		if err != nil {
-			return nil, err
-		}
-
-		if checkUsername != nil {
-			return nil, errConstant.ErrUsernameExist
-		}
+	if user.Username != req.Username && u.isUsernameExist(ctx, req.Username) {
+		return nil, errConstant.ErrUsernameExist
 	}
 
-	isEmailExist := u.isEmailExist(ctx, req.Email)
-	if isEmailExist && user.Email != req.Email {
-		checkEmail, err = u.repository.GetUser().FindByEmail(ctx, req.Email)
-		if err != nil {
-			return nil, err
-		}
-
-		if checkEmail != nil {
-			return nil, errConstant.ErrEmailExist
-		}
+	if user.Email != req.Email && u.isEmailExist(ctx, req.Email) {
+		return nil, errConstant.ErrEmailExist
 	}
 
-	if req.Password != nil {
-		if *req.Password != *req.ConfirmPassword {
+	var passwordPtr *string
+	if req.Password != nil && *req.Password != "" {
+		if req.ConfirmPassword == nil || *req.Password != *req.ConfirmPassword {
 			return nil, errConstant.ErrPasswordDoesNotMatch
 		}
-		hashedPassword, err = bcrypt.GenerateFromPassword([]byte(*req.Password), bcrypt.DefaultCost)
+		hashedPassword, err := bcrypt.GenerateFromPassword([]byte(*req.Password), bcrypt.DefaultCost)
 		if err != nil {
 			return nil, err
 		}
-		password = string(hashedPassword)
+		hashed := string(hashedPassword)
+		passwordPtr = &hashed
 	}
 
-	userResult, err = u.repository.GetUser().Update(ctx, &dto.UpdateRequest{
-		Name:        req.Username,
+	userResult, err := u.repository.GetUser().Update(ctx, &dto.UpdateRequest{
+		Name:        req.Name,
 		Username:    req.Username,
-		Password:    &password,
+		Password:    passwordPtr,
 		Email:       req.Email,
 		PhoneNumber: req.PhoneNumber,
-	}, uuid)
+	}, userUUID)
 	if err != nil {
 		return nil, err
 	}
 
-	data = dto.UserResponse{
+	data := dto.UserResponse{
 		UUID:        userResult.UUID,
 		Name:        userResult.Name,
 		Username:    userResult.Username,
 		PhoneNumber: userResult.PhoneNumber,
 		Email:       userResult.Email,
+		Role:        strings.ToLower(userResult.Role.Code),
 	}
 
 	return &data, nil
 }
 
 func (u *UserService) GetUserLogin(ctx context.Context) (*dto.UserResponse, error) {
-	var (
-		userLogin = ctx.Value(constants.UserLogin).(*dto.UserResponse)
-		data      dto.UserResponse
-	)
+	userLogin, ok := ctx.Value(constants.UserLogin).(*dto.UserResponse)
+	if !ok || userLogin == nil {
+		return nil, errConstant.ErrUnauthorized
+	}
 
-	data = dto.UserResponse{
+	data := dto.UserResponse{
 		UUID:        userLogin.UUID,
 		Name:        userLogin.Name,
-		Username:    userLogin.Name,
+		Username:    userLogin.Username,
 		PhoneNumber: userLogin.PhoneNumber,
 		Email:       userLogin.Email,
 		Role:        userLogin.Role,
@@ -230,8 +223,16 @@ func (u *UserService) GetUserLogin(ctx context.Context) (*dto.UserResponse, erro
 	return &data, nil
 }
 
-func (u *UserService) GetUserByUUID(ctx context.Context, uuid string) (*dto.UserResponse, error) {
-	user, err := u.repository.GetUser().FindByUUID(ctx, uuid)
+func (u *UserService) GetUserByUUID(ctx context.Context, userUUID string) (*dto.UserResponse, error) {
+	if _, err := uuid.Parse(userUUID); err != nil {
+		return nil, errConstant.ErrInvalidUUID
+	}
+
+	if err := u.authorizeUserAccess(ctx, userUUID); err != nil {
+		return nil, err
+	}
+
+	user, err := u.repository.GetUser().FindByUUID(ctx, userUUID)
 	if err != nil {
 		return nil, err
 	}
@@ -242,6 +243,7 @@ func (u *UserService) GetUserByUUID(ctx context.Context, uuid string) (*dto.User
 		Username:    user.Username,
 		PhoneNumber: user.PhoneNumber,
 		Email:       user.Email,
+		Role:        strings.ToLower(user.Role.Code),
 	}
 
 	return &data, nil

@@ -1,9 +1,11 @@
 package controllers
 
 import (
+	"errors"
 	"net/http"
 	errWrap "user-service/common/error"
 	"user-service/common/response"
+	errConstant "user-service/constants/error"
 	"user-service/domain/dto"
 	"user-service/services"
 
@@ -27,15 +29,38 @@ func NewUserController(service services.IServiceRegistry) IUserController {
 	return &UserController{service: service}
 }
 
+func httpStatusForError(err error) int {
+	switch {
+	case errors.Is(err, errConstant.ErrUnauthorized),
+		errors.Is(err, errConstant.ErrInvalidToken),
+		errors.Is(err, errConstant.ErrPasswordIncorrect):
+		return http.StatusUnauthorized
+	case errors.Is(err, errConstant.ErrForbidden):
+		return http.StatusForbidden
+	case errors.Is(err, errConstant.ErrUserNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, errConstant.ErrUsernameExist),
+		errors.Is(err, errConstant.ErrEmailExist):
+		return http.StatusConflict
+	case errors.Is(err, errConstant.ErrInternalServerError),
+		errors.Is(err, errConstant.ErrSQLError):
+		return http.StatusInternalServerError
+	default:
+		return http.StatusBadRequest
+	}
+}
+
 func (u *UserController) Login(ctx *gin.Context) {
 	request := &dto.LoginRequest{}
 
 	err := ctx.ShouldBindJSON(request)
 	if err != nil {
+		errMessage := http.StatusText(http.StatusBadRequest)
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
-			Err:  err,
-			Gin:  ctx,
+			Code:    http.StatusBadRequest,
+			Err:     err,
+			Message: &errMessage,
+			Gin:     ctx,
 		})
 		return
 	}
@@ -47,6 +72,7 @@ func (u *UserController) Login(ctx *gin.Context) {
 		errResponse := errWrap.ErrValidationResponse(err)
 		response.HttpResponse(response.ParamHTTPResp{
 			Code:    http.StatusUnprocessableEntity,
+			Err:     err,
 			Message: &errMessage,
 			Data:    errResponse,
 			Gin:     ctx,
@@ -54,10 +80,10 @@ func (u *UserController) Login(ctx *gin.Context) {
 		return
 	}
 
-	user, err := u.service.GetUser().Login(ctx, request)
+	user, err := u.service.GetUser().Login(ctx.Request.Context(), request)
 	if err != nil {
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
+			Code: httpStatusForError(err),
 			Err:  err,
 			Gin:  ctx,
 		})
@@ -71,15 +97,18 @@ func (u *UserController) Login(ctx *gin.Context) {
 		Gin:   ctx,
 	})
 }
+
 func (u *UserController) Register(ctx *gin.Context) {
 	request := &dto.RegisterRequest{}
 
 	err := ctx.ShouldBindJSON(request)
 	if err != nil {
+		errMessage := http.StatusText(http.StatusBadRequest)
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
-			Err:  err,
-			Gin:  ctx,
+			Code:    http.StatusBadRequest,
+			Err:     err,
+			Message: &errMessage,
+			Gin:     ctx,
 		})
 		return
 	}
@@ -91,6 +120,7 @@ func (u *UserController) Register(ctx *gin.Context) {
 		errResponse := errWrap.ErrValidationResponse(err)
 		response.HttpResponse(response.ParamHTTPResp{
 			Code:    http.StatusUnprocessableEntity,
+			Err:     err,
 			Message: &errMessage,
 			Data:    errResponse,
 			Gin:     ctx,
@@ -98,10 +128,10 @@ func (u *UserController) Register(ctx *gin.Context) {
 		return
 	}
 
-	user, err := u.service.GetUser().Register(ctx, request)
+	user, err := u.service.GetUser().Register(ctx.Request.Context(), request)
 	if err != nil {
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
+			Code: httpStatusForError(err),
 			Err:  err,
 			Gin:  ctx,
 		})
@@ -121,10 +151,12 @@ func (u *UserController) Update(ctx *gin.Context) {
 
 	err := ctx.ShouldBindJSON(request)
 	if err != nil {
+		errMessage := http.StatusText(http.StatusBadRequest)
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
-			Err:  err,
-			Gin:  ctx,
+			Code:    http.StatusBadRequest,
+			Err:     err,
+			Message: &errMessage,
+			Gin:     ctx,
 		})
 		return
 	}
@@ -136,6 +168,7 @@ func (u *UserController) Update(ctx *gin.Context) {
 		errResponse := errWrap.ErrValidationResponse(err)
 		response.HttpResponse(response.ParamHTTPResp{
 			Code:    http.StatusUnprocessableEntity,
+			Err:     err,
 			Message: &errMessage,
 			Data:    errResponse,
 			Gin:     ctx,
@@ -143,10 +176,10 @@ func (u *UserController) Update(ctx *gin.Context) {
 		return
 	}
 
-	user, err := u.service.GetUser().Update(ctx, request, uuid)
+	user, err := u.service.GetUser().Update(ctx.Request.Context(), request, uuid)
 	if err != nil {
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
+			Code: httpStatusForError(err),
 			Err:  err,
 			Gin:  ctx,
 		})
@@ -164,7 +197,7 @@ func (u *UserController) GetUserLogin(ctx *gin.Context) {
 	user, err := u.service.GetUser().GetUserLogin(ctx.Request.Context())
 	if err != nil {
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
+			Code: httpStatusForError(err),
 			Err:  err,
 			Gin:  ctx,
 		})
@@ -177,11 +210,12 @@ func (u *UserController) GetUserLogin(ctx *gin.Context) {
 		Gin:  ctx,
 	})
 }
+
 func (u *UserController) GetUserByUUID(ctx *gin.Context) {
-	user, err := u.service.GetUser().GetUserByUUID(ctx, ctx.Param("uuid"))
+	user, err := u.service.GetUser().GetUserByUUID(ctx.Request.Context(), ctx.Param("uuid"))
 	if err != nil {
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
+			Code: httpStatusForError(err),
 			Err:  err,
 			Gin:  ctx,
 		})

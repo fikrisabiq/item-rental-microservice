@@ -22,13 +22,13 @@ type LoginResponse struct {
 }
 
 type RegisterRequest struct {
-	Name            string `json:"name" validate:"required"`
-	Username        string `json:"username" validate:"required"`
+	Name            string `json:"name" validate:"required,max=100"`
+	Username        string `json:"username" validate:"required,max=20"`
 	Password        string `json:"password" validate:"required"`
 	ConfirmPassword string `json:"confirmPassword" validate:"required"`
-	Email           string `json:"email" validate:"required,email"`
-	PhoneNumber     string `json:"phoneNumber" validate:"required"`
-	RoleID          uint
+	Email           string `json:"email" validate:"required,email,max=100"`
+	PhoneNumber     string `json:"phoneNumber" validate:"required,max=15"`
+	RoleID          uint   `json:"-"`
 }
 
 type RegisterResponse struct {
@@ -36,11 +36,10 @@ type RegisterResponse struct {
 }
 
 type UpdateRequest struct {
-	Name            string  `json:"name" validate:"required"`
-	Username        string  `json:"username" validate:"required"`
+	Name            string  `json:"name" validate:"required,max=100"`
+	Username        string  `json:"username" validate:"required,max=20"`
 	Password        *string `json:"password,omitempty"`
 	ConfirmPassword *string `json:"confirmPassword,omitempty"`
-	Email           string  `json:"email" validate:"required,email"`
-	PhoneNumber     string  `json:"phoneNumber" validate:"required"`
-	roleID          uint
+	Email           string  `json:"email" validate:"required,email,max=100"`
+	PhoneNumber     string  `json:"phoneNumber" validate:"required,max=15"`
 }

@@ -14,6 +14,7 @@ type Appconfig struct {
 	AppName               string   `json:"appName"`
 	AppEnv                string   `json:"appEnv"`
 	SignatureKey          string   `json:"signatureKey"`
+	AllowedOrigins        []string `json:"allowedOrigins"`
 	Database              Database `json:"database"`
 	RateLimiterMaxRequest float64  `json:"rateLimiterMaxRequest"`
 	RateLimiterTimeSecond int      `json:"rateLimiterTimeSecond"`
@@ -29,7 +30,7 @@ type Database struct {
 	Password              string `json:"password"`
 	MaxOpenConnections    int    `json:"maxOpenConnections"`
 	MaxLifeTimeConnection int    `json:"maxLifeTimeConnection"`
-	MaxIdleConnections    int    `json:"maxIdleTimeConnections"`
+	MaxIdleConnections    int    `json:"maxIdleConnections"`
 	MaxIdleTime           int    `json:"maxIdleTime"`
 }
 

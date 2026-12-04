@@ -51,7 +51,7 @@ func SetEnvFromConsulKV(v *viper.Viper) error {
 		case reflect.Int:
 			val = strconv.Itoa(int(valOf.Int()))
 		case reflect.Uint:
-			val = strconv.Itoa(int(valOf.Int()))
+			val = strconv.Itoa(int(valOf.Uint()))
 		case reflect.Float32:
 			val = strconv.Itoa(int(valOf.Float()))
 		case reflect.Float64:
@@ -75,6 +75,7 @@ func BindFromConsul(dest any, endPoint, path string) error {
 	err := v.AddRemoteProvider("consul", endPoint, path)
 	if err != nil {
 		logrus.Errorf("failed to add remote provider: %v", err)
+		return err
 	}
 
 	err = v.ReadRemoteConfig()
