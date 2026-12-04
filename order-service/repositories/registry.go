@@ -3,8 +3,8 @@ package repositories
 import (
 	"gorm.io/gorm"
 	orderRepo "order-service/repositories/order"
-	orderFieldRepo "order-service/repositories/orderfield"
 	orderHistoryRepo "order-service/repositories/orderhistory"
+	orderItemRepo "order-service/repositories/orderitem"
 )
 
 type Registry struct {
@@ -13,7 +13,7 @@ type Registry struct {
 
 type IRepositoryRegistry interface {
 	GetOrder() orderRepo.IOrderRepository
-	GetOrderField() orderFieldRepo.IOrderFieldRepository
+	GetOrderItem() orderItemRepo.IOrderItemRepository
 	GetOrderHistory() orderHistoryRepo.IOrderHistoryRepository
 	GetTx() *gorm.DB
 }
@@ -26,8 +26,8 @@ func (r *Registry) GetOrder() orderRepo.IOrderRepository {
 	return orderRepo.NewOrderRepository(r.db)
 }
 
-func (r *Registry) GetOrderField() orderFieldRepo.IOrderFieldRepository {
-	return orderFieldRepo.NewOrderFieldRepository(r.db)
+func (r *Registry) GetOrderItem() orderItemRepo.IOrderItemRepository {
+	return orderItemRepo.NewOrderItemRepository(r.db)
 }
 
 func (r *Registry) GetOrderHistory() orderHistoryRepo.IOrderHistoryRepository {

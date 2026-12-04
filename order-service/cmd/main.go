@@ -47,8 +47,11 @@ var command = &cobra.Command{
 		err = db.AutoMigrate(
 			&models.Order{},
 			&models.OrderHistory{},
-			&models.OrderField{},
+			&models.OrderItem{},
 		)
+		if err != nil {
+			panic(err)
+		}
 
 		client := clients.NewClientRegistry()
 		repository := repositories.NewRepositoryRegistry(db)

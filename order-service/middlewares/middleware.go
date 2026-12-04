@@ -3,12 +3,9 @@ package middlewares
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
-	"github.com/didip/tollbooth"
-	"github.com/didip/tollbooth/limiter"
-	"github.com/gin-gonic/gin"
-	"github.com/sirupsen/logrus"
 	"net/http"
 	"order-service/clients"
 	"order-service/common/response"
@@ -16,6 +13,11 @@ import (
 	"order-service/constants"
 	errConstant "order-service/constants/error"
 	"strings"
+
+	"github.com/didip/tollbooth"
+	"github.com/didip/tollbooth/limiter"
+	"github.com/gin-gonic/gin"
+	"github.com/sirupsen/logrus"
 )
 
 func HandlePanic() gin.HandlerFunc {
@@ -43,15 +45,16 @@ func RateLimiter(lmt *limiter.Limiter) gin.HandlerFunc {
 				Message: errConstant.ErrTooManyRequests.Error(),
 			})
 			c.Abort()
+			return
 		}
 		c.Next()
 	}
 }
 
 func extractBearerToken(token string) string {
-	arrayToken := strings.Split(token, " ")
-	if len(arrayToken) == 2 {
-		return arrayToken[1]
+	arrayToken := strings.SplitN(strings.TrimSpace(token), " ", 2)
+	if len(arrayToken) == 2 && strings.EqualFold(arrayToken[0], "Bearer") {
+		return strings.TrimSpace(arrayToken[1])
 	}
 	return ""
 }
@@ -70,12 +73,16 @@ func validateAPIKey(c *gin.Context) error {
 	serviceName := c.GetHeader(constants.XServiceName)
 	signatureKey := config.Config.SignatureKey
 
+	if signatureKey == "" || apiKey == "" || requestAt == "" || serviceName == "" {
+		return errConstant.ErrUnauthorized
+	}
+
 	validateKey := fmt.Sprintf("%s:%s:%s", serviceName, signatureKey, requestAt)
 	hash := sha256.New()
 	hash.Write([]byte(validateKey))
 	resultHash := hex.EncodeToString(hash.Sum(nil))
 
-	if apiKey != resultHash {
+	if subtle.ConstantTimeCompare([]byte(apiKey), []byte(resultHash)) != 1 {
 		return errConstant.ErrUnauthorized
 	}
 	return nil
@@ -124,6 +131,11 @@ func Authenticate() gin.HandlerFunc {
 		}
 
 		tokenString := extractBearerToken(token)
+		if tokenString == "" {
+			responseUnauthorized(c, errConstant.ErrInvalidToken.Error())
+			return
+		}
+
 		tokenUser := c.Request.WithContext(context.WithValue(c.Request.Context(), constants.Token, tokenString))
 		c.Request = tokenUser
 		c.Next()

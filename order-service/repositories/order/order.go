@@ -12,8 +12,39 @@ import (
 	"order-service/domain/dto"
 	"order-service/domain/models"
 	"strconv"
+	"strings"
 	"time"
 )
+
+var allowedOrderSortColumns = map[string]string{
+	"created_at": "created_at",
+	"updated_at": "updated_at",
+	"code":       "code",
+	"amount":     "amount",
+	"status":     "status",
+	"date":       "date",
+	"is_paid":    "is_paid",
+}
+
+func buildOrderSort(sortColumn, sortOrder *string) string {
+	column := "created_at"
+	order := "desc"
+
+	if sortColumn != nil {
+		if allowed, ok := allowedOrderSortColumns[strings.ToLower(strings.TrimSpace(*sortColumn))]; ok {
+			column = allowed
+		}
+	}
+
+	if sortOrder != nil {
+		normalized := strings.ToLower(strings.TrimSpace(*sortOrder))
+		if normalized == "asc" || normalized == "desc" {
+			order = normalized
+		}
+	}
+
+	return fmt.Sprintf("%s %s", column, order)
+}
 
 type OrderRepository struct {
 	db *gorm.DB
@@ -37,14 +68,9 @@ func (o *OrderRepository) FindAllWithPagination(
 ) ([]models.Order, int64, error) {
 	var (
 		orders []models.Order
-		sort   string
 		total  int64
 	)
-	if param.SortColumn != nil {
-		sort = fmt.Sprintf("%s %s", *param.SortColumn, *param.SortOrder)
-	} else {
-		sort = "created_at desc"
-	}
+	sort := buildOrderSort(param.SortColumn, param.SortOrder)
 
 	limit := param.Limit
 	offset := (param.Page - 1) * limit
@@ -107,18 +133,16 @@ func (o *OrderRepository) FindByUserID(ctx context.Context, userID string) ([]mo
 
 func (o *OrderRepository) incrementCode(ctx context.Context) (*string, error) {
 	var (
-		order  *models.Order
+		order  models.Order
 		result string
 		today  = time.Now().Format("20060102")
 	)
 	err := o.db.WithContext(ctx).Order("id desc").First(&order).Error
-	if err != nil {
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 
-	if order.ID != 0 {
+	if order.ID != 0 && len(order.Code) >= 9 {
 		orderCode := order.Code
 		splitOrderName, _ := strconv.Atoi(orderCode[4:9])
 		code := splitOrderName + 1

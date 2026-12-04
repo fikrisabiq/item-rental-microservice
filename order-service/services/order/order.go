@@ -3,10 +3,8 @@ package services
 import (
 	"context"
 	"fmt"
-	"github.com/google/uuid"
-	"gorm.io/gorm"
 	"order-service/clients"
-	clientField "order-service/clients/field"
+	clientItem "order-service/clients/item"
 	clientPayment "order-service/clients/payment"
 	clientUser "order-service/clients/user"
 	"order-service/common/util"
@@ -15,7 +13,11 @@ import (
 	"order-service/domain/dto"
 	"order-service/domain/models"
 	"order-service/repositories"
+	"strings"
 	"time"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 type OrderService struct {
@@ -69,13 +71,17 @@ func (o *OrderService) GetAllWithPagination(ctx context.Context, param *dto.Orde
 	return &response, nil
 }
 
-func (o *OrderService) GetByUUID(ctx context.Context, uuid string) (*dto.OrderResponse, error) {
+func (o *OrderService) GetByUUID(ctx context.Context, orderUUID string) (*dto.OrderResponse, error) {
+	if _, err := uuid.Parse(orderUUID); err != nil {
+		return nil, errOrder.ErrInvalidUUID
+	}
+
 	var (
 		order *models.Order
 		user  *clientUser.UserData
 		err   error
 	)
-	order, err = o.repository.GetOrder().FindByUUID(ctx, uuid)
+	order, err = o.repository.GetOrder().FindByUUID(ctx, orderUUID)
 	if err != nil {
 		return nil, err
 	}
@@ -130,26 +136,67 @@ func (o *OrderService) GetOrderByUserID(ctx context.Context) ([]dto.OrderByUserI
 
 func (o *OrderService) Create(ctx context.Context, request *dto.OrderRequest) (*dto.OrderResponse, error) {
 	var (
-		order               *models.Order
-		txErr, err          error
-		user                = ctx.Value(constants.User).(*clientUser.UserData)
-		field               *clientField.FieldData
-		paymentResponse     *clientPayment.PaymentData
-		orderFieldSchedules = make([]models.OrderField, 0, len(request.FieldScheduleIDs))
-		totalAmount         float64
+		order           *models.Order
+		txErr, err      error
+		user            = ctx.Value(constants.User).(*clientUser.UserData)
+		itemData        *clientItem.ItemData
+		paymentResponse *clientPayment.PaymentData
+		totalAmount     float64
 	)
 
-	for _, fieldID := range request.FieldScheduleIDs {
-		uuidParsed := uuid.MustParse(fieldID)
-		field, err = o.client.GetField().GetFieldByUUID(ctx, uuidParsed)
+	rentalDays := request.RentalDays
+	if rentalDays <= 0 {
+		rentalDays = 1
+	}
+
+	itemQuantities := make(map[uuid.UUID]int, len(request.ItemIDs))
+	uniqueItemIDs := make([]uuid.UUID, 0, len(request.ItemIDs))
+	for _, rawItemID := range request.ItemIDs {
+		parsedID, parseErr := uuid.Parse(rawItemID)
+		if parseErr != nil {
+			return nil, errOrder.ErrInvalidUUID
+		}
+		if _, exists := itemQuantities[parsedID]; !exists {
+			uniqueItemIDs = append(uniqueItemIDs, parsedID)
+		}
+		itemQuantities[parsedID]++
+	}
+
+	orderItems := make([]models.OrderItem, 0, len(uniqueItemIDs))
+	paymentItemDetails := make([]dto.ItemDetails, 0, len(uniqueItemIDs))
+	itemNames := make([]string, 0, len(uniqueItemIDs))
+
+	for _, itemUUID := range uniqueItemIDs {
+		itemData, err = o.client.GetItem().GetItemByUUID(ctx, itemUUID)
 		if err != nil {
 			return nil, err
 		}
 
-		totalAmount += field.PricePerHour
-		if field.Status == constants.BookedStatus.String() {
-			return nil, errOrder.ErrFieldAlreadyBooked
+		if itemData.Status != constants.ItemAvailableStatus.String() {
+			return nil, errOrder.ErrItemNotAvailable
 		}
+
+		qty := itemQuantities[itemUUID]
+		if itemData.Stock < qty {
+			return nil, errOrder.ErrItemOutOfStock
+		}
+
+		unitPrice := itemData.PricePerDay.Float64() * float64(rentalDays)
+		lineTotal := unitPrice * float64(qty)
+		totalAmount += lineTotal
+
+		orderItems = append(orderItems, models.OrderItem{
+			ItemID:   itemUUID,
+			Quantity: qty,
+			Price:    unitPrice,
+		})
+		paymentItemDetails = append(paymentItemDetails, dto.ItemDetails{
+			ID:       itemUUID,
+			Name:     itemData.Name,
+			Amount:   unitPrice,
+			Quantity: qty,
+		})
+		itemNames = append(itemNames, itemData.Name)
 	}
 
 	err = o.repository.GetTx().Transaction(func(tx *gorm.DB) error {
@@ -164,15 +211,11 @@ func (o *OrderService) Create(ctx context.Context, request *dto.OrderRequest) (*
 			return txErr
 		}
 
-		for _, fieldID := range request.FieldScheduleIDs {
-			uuidParsed := uuid.MustParse(fieldID)
-			orderFieldSchedules = append(orderFieldSchedules, models.OrderField{
-				OrderID:         order.ID,
-				FieldScheduleID: uuidParsed,
-			})
+		for idx := range orderItems {
+			orderItems[idx].OrderID = order.ID
 		}
 
-		txErr = o.repository.GetOrderField().Create(ctx, tx, orderFieldSchedules)
+		txErr = o.repository.GetOrderItem().Create(ctx, tx, orderItems)
 		if txErr != nil {
 			return txErr
 		}
@@ -186,7 +229,7 @@ func (o *OrderService) Create(ctx context.Context, request *dto.OrderRequest) (*
 		}
 
 		expiredAt := time.Now().Add(1 * time.Hour)
-		description := fmt.Sprintf("Pembayaran Sewa %s", field.FieldName)
+		description := fmt.Sprintf("Pembayaran Sewa %s", strings.Join(itemNames, ", "))
 		paymentResponse, txErr = o.client.GetPayment().CreatePaymentLink(ctx, &dto.PaymentRequest{
 			OrderID:     order.UUID,
 			ExpiredAt:   expiredAt,
@@ -197,14 +240,7 @@ func (o *OrderService) Create(ctx context.Context, request *dto.OrderRequest) (*
 				Email: user.Email,
 				Phone: user.PhoneNumber,
 			},
-			ItemDetails: []dto.ItemDetails{
-				{
-					ID:       uuid.New(),
-					Name:     description,
-					Amount:   totalAmount,
-					Quantity: 1,
-				},
-			},
+			ItemDetails: paymentItemDetails,
 		})
 		if txErr != nil {
 			return txErr
@@ -272,11 +308,15 @@ func (o *OrderService) mapPaymentStatusToOrder(request *dto.PaymentData) (consta
 
 func (o *OrderService) HandlePayment(ctx context.Context, request *dto.PaymentData) error {
 	var (
-		err, txErr          error
-		order               *models.Order
-		orderFieldSchedules []models.OrderField
+		err, txErr error
+		order      *models.Order
+		orderItems []models.OrderItem
 	)
 	status, body := o.mapPaymentStatusToOrder(request)
+	if body == nil {
+		return nil
+	}
+
 	err = o.repository.GetTx().Transaction(func(tx *gorm.DB) error {
 		txErr = o.repository.GetOrder().Update(ctx, tx, body, request.OrderID)
 		if txErr != nil {
@@ -292,23 +332,29 @@ func (o *OrderService) HandlePayment(ctx context.Context, request *dto.PaymentDa
 			Status:  status.GetStatusString(),
 			OrderID: order.ID,
 		})
+		if txErr != nil {
+			return txErr
+		}
 
 		if request.Status == constants.SettlementPaymentStatus {
-			orderFieldSchedules, txErr = o.repository.GetOrderField().FindByOrderID(ctx, order.ID)
+			orderItems, txErr = o.repository.GetOrderItem().FindByOrderID(ctx, order.ID)
 			if txErr != nil {
 				return txErr
 			}
 
-			filedScheduleIDs := make([]string, 0, len(orderFieldSchedules))
-			for _, item := range orderFieldSchedules {
-				filedScheduleIDs = append(filedScheduleIDs, item.FieldScheduleID.String())
+			itemIDs := make([]string, 0, len(orderItems))
+			for _, item := range orderItems {
+				itemIDs = append(itemIDs, item.ItemID.String())
 			}
 
-			txErr = o.client.GetField().UpdateStatus(&dto.UpdateFieldScheduleStatusRequest{
-				FieldScheduleIDs: filedScheduleIDs,
-			})
-			if txErr != nil {
-				return txErr
+			if len(itemIDs) > 0 {
+				txErr = o.client.GetItem().UpdateStatus(ctx, &dto.UpdateItemStatusRequest{
+					ItemIDs: itemIDs,
+					Status:  constants.ItemRentedStatus,
+				})
+				if txErr != nil {
+					return txErr
+				}
 			}
 		}
 		return nil

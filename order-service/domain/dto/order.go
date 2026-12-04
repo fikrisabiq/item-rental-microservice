@@ -7,12 +7,13 @@ import (
 )
 
 type OrderRequest struct {
-	FieldScheduleIDs []string `json:"fieldScheduleIDs" validate:"required"`
+	ItemIDs    []string `json:"itemIDs" validate:"required,min=1,dive,uuid"`
+	RentalDays int      `json:"rentalDays" validate:"omitempty,min=1"`
 }
 
 type OrderRequestParam struct {
-	Page       int     `form:"page" validate:"required"`
-	Limit      int     `form:"limit" validate:"required"`
+	Page       int     `form:"page" validate:"required,min=1"`
+	Limit      int     `form:"limit" validate:"required,min=1,max=100"`
 	SortColumn *string `form:"sortColumn"`
 	SortOrder  *string `form:"sortOrder"`
 }

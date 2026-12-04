@@ -36,8 +36,8 @@ type Database struct {
 
 type InternalService struct {
 	User    User    `json:"user"`
-	Field   Field   `json:"field"`
-	Payment Payment `json:"order"`
+	Item    Item    `json:"item"`
+	Payment Payment `json:"payment"`
 }
 
 type User struct {
@@ -45,7 +45,7 @@ type User struct {
 	SignatureKey string `json:"signatureKey"`
 }
 
-type Field struct {
+type Item struct {
 	Host         string `json:"host"`
 	SignatureKey string `json:"signatureKey"`
 }

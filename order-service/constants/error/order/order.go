@@ -3,11 +3,15 @@ package error
 import "errors"
 
 var (
-	ErrOrderNotFound      = errors.New("order not found")
-	ErrFieldAlreadyBooked = errors.New("field schedule already booked")
+	ErrOrderNotFound    = errors.New("order not found")
+	ErrItemNotAvailable = errors.New("item is not available for rent")
+	ErrItemOutOfStock   = errors.New("item is out of stock")
+	ErrInvalidUUID      = errors.New("invalid uuid")
 )
 
 var OrderErrors = []error{
 	ErrOrderNotFound,
-	ErrFieldAlreadyBooked,
+	ErrItemNotAvailable,
+	ErrItemOutOfStock,
+	ErrInvalidUUID,
 }

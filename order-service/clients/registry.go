@@ -2,7 +2,7 @@ package clients
 
 import (
 	"order-service/clients/config"
-	fieldClient "order-service/clients/field"
+	itemClient "order-service/clients/item"
 	paymentClient "order-service/clients/payment"
 	userClient "order-service/clients/user"
 	configApp "order-service/config"
@@ -13,7 +13,7 @@ type ClientRegistry struct{}
 type IClientRegistry interface {
 	GetUser() userClient.IUserClient
 	GetPayment() paymentClient.IPaymentClient
-	GetField() fieldClient.IFieldClient
+	GetItem() itemClient.IItemClient
 }
 
 func NewClientRegistry() IClientRegistry {
@@ -36,10 +36,10 @@ func (c *ClientRegistry) GetPayment() paymentClient.IPaymentClient {
 		))
 }
 
-func (c *ClientRegistry) GetField() fieldClient.IFieldClient {
-	return fieldClient.NewFieldClient(
+func (c *ClientRegistry) GetItem() itemClient.IItemClient {
+	return itemClient.NewItemClient(
 		config.NewClientConfig(
-			config.WithBaseURL(configApp.Config.InternalService.Field.Host),
-			config.WithSignatureKey(configApp.Config.InternalService.Field.SignatureKey),
+			config.WithBaseURL(configApp.Config.InternalService.Item.Host),
+			config.WithSignatureKey(configApp.Config.InternalService.Item.SignatureKey),
 		))
 }
