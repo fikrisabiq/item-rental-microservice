@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 	"user-service/common/response"
 	"user-service/config"
 	"user-service/constants"
@@ -20,6 +22,8 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/sirupsen/logrus"
 )
+
+const apiKeyTimestampSkew = 5 * time.Minute
 
 func HandlePanic() gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -44,7 +48,7 @@ func RateLimiter(lmt *limiter.Limiter) gin.HandlerFunc {
 		if err != nil {
 			c.JSON(http.StatusTooManyRequests, response.Response{
 				Status:  constants.Error,
-				Message: errConstant.ErrTooManyRequest.Error(),
+				Message: errConstant.ErrTooManyRequests.Error(),
 			})
 			c.Abort()
 			return
@@ -78,6 +82,15 @@ func validateAPIKey(c *gin.Context) error {
 		return errConstant.ErrUnauthorized
 	}
 
+	reqUnix, err := strconv.ParseInt(strings.TrimSpace(requestAt), 10, 64)
+	if err != nil {
+		return errConstant.ErrUnauthorized
+	}
+	reqTime := time.Unix(reqUnix, 0)
+	if diff := time.Since(reqTime); diff > apiKeyTimestampSkew || diff < -apiKeyTimestampSkew {
+		return errConstant.ErrUnauthorized
+	}
+
 	validateKey := fmt.Sprintf("%s:%s:%s", serviceName, signatureKey, requestAt)
 	hash := sha256.New()
 	hash.Write([]byte(validateKey))
@@ -90,6 +103,10 @@ func validateAPIKey(c *gin.Context) error {
 }
 
 func validateBearerToken(c *gin.Context, token string) error {
+	if config.Config.JwtSecretKey == "" {
+		return errConstant.ErrUnauthorized
+	}
+
 	tokenString := extractBearerToken(token)
 	if tokenString == "" {
 		return errConstant.ErrUnauthorized
@@ -109,8 +126,9 @@ func validateBearerToken(c *gin.Context, token string) error {
 		return errConstant.ErrUnauthorized
 	}
 
-	userLogin := c.Request.WithContext(context.WithValue(c.Request.Context(), constants.UserLogin, claims.User))
-	c.Request = userLogin
+	reqCtx := context.WithValue(c.Request.Context(), constants.UserLogin, claims.User)
+	reqCtx = context.WithValue(reqCtx, constants.Token, tokenString)
+	c.Request = c.Request.WithContext(reqCtx)
 	c.Set(constants.Token, tokenString)
 	return nil
 }

@@ -1,14 +1,19 @@
 package error
 
 import (
+	"errors"
 	"slices"
 )
 
 func ErrMapping(err error) bool {
+	if err == nil {
+		return false
+	}
+
 	allErrors := slices.Concat(GeneralErrors, UserErrors)
 
 	for _, item := range allErrors {
-		if err.Error() == item.Error() {
+		if errors.Is(err, item) || err.Error() == item.Error() {
 			return true
 		}
 	}

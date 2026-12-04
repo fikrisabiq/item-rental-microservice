@@ -35,11 +35,15 @@ func SetEnvFromConsulKV(v *viper.Viper) error {
 
 	err := v.Unmarshal(&env)
 	if err != nil {
-		logrus.Errorf("failed to umarshal: %v", err)
+		logrus.Errorf("failed to unmarshal: %v", err)
 		return err
 	}
 
 	for k, v := range env {
+		if v == nil {
+			continue
+		}
+
 		var (
 			valOf = reflect.ValueOf(v)
 			val   string
@@ -48,16 +52,16 @@ func SetEnvFromConsulKV(v *viper.Viper) error {
 		switch valOf.Kind() {
 		case reflect.String:
 			val = valOf.String()
-		case reflect.Int:
-			val = strconv.Itoa(int(valOf.Int()))
-		case reflect.Uint:
-			val = strconv.Itoa(int(valOf.Uint()))
-		case reflect.Float32:
-			val = strconv.Itoa(int(valOf.Float()))
-		case reflect.Float64:
-			val = strconv.Itoa(int(valOf.Float()))
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			val = strconv.FormatInt(valOf.Int(), 10)
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+			val = strconv.FormatUint(valOf.Uint(), 10)
+		case reflect.Float32, reflect.Float64:
+			val = strconv.FormatFloat(valOf.Float(), 'f', -1, 64)
 		case reflect.Bool:
 			val = strconv.FormatBool(valOf.Bool())
+		default:
+			continue
 		}
 
 		err := os.Setenv(k, val)

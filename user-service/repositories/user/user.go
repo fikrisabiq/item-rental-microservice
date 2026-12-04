@@ -41,10 +41,18 @@ func (r *UserRepository) Register(ctx context.Context, req *dto.RegisterRequest)
 
 	err := r.db.WithContext(ctx).Create(&user).Error
 	if err != nil {
+		if errors.Is(err, gorm.ErrDuplicatedKey) {
+			if _, findErr := r.FindByUsername(ctx, req.Username); findErr == nil {
+				return nil, errConstant.ErrUsernameExist
+			}
+			if _, findErr := r.FindByEmail(ctx, req.Email); findErr == nil {
+				return nil, errConstant.ErrEmailExist
+			}
+		}
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 
-	return &user, nil
+	return r.FindByUUID(ctx, user.UUID.String())
 }
 
 func (r *UserRepository) Update(ctx context.Context, req *dto.UpdateRequest, uuidString string) (*models.User, error) {
@@ -62,12 +70,23 @@ func (r *UserRepository) Update(ctx context.Context, req *dto.UpdateRequest, uui
 		updates["password"] = *req.Password
 	}
 
-	err := r.db.WithContext(ctx).
+	result := r.db.WithContext(ctx).
 		Model(&models.User{}).
 		Where("uuid = ?", uuidString).
-		Updates(updates).Error
-	if err != nil {
+		Updates(updates)
+	if result.Error != nil {
+		if errors.Is(result.Error, gorm.ErrDuplicatedKey) {
+			if existing, findErr := r.FindByUsername(ctx, req.Username); findErr == nil && existing.UUID.String() != uuidString {
+				return nil, errConstant.ErrUsernameExist
+			}
+			if existing, findErr := r.FindByEmail(ctx, req.Email); findErr == nil && existing.UUID.String() != uuidString {
+				return nil, errConstant.ErrEmailExist
+			}
+		}
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
+	}
+	if result.RowsAffected == 0 {
+		return nil, errConstant.ErrUserNotFound
 	}
 
 	return r.FindByUUID(ctx, uuidString)

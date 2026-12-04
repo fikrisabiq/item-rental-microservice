@@ -13,6 +13,8 @@ import (
 	"github.com/go-playground/validator/v10"
 )
 
+var validate = validator.New()
+
 type UserController struct {
 	service services.IServiceRegistry
 }
@@ -33,7 +35,8 @@ func httpStatusForError(err error) int {
 	switch {
 	case errors.Is(err, errConstant.ErrUnauthorized),
 		errors.Is(err, errConstant.ErrInvalidToken),
-		errors.Is(err, errConstant.ErrPasswordIncorrect):
+		errors.Is(err, errConstant.ErrPasswordIncorrect),
+		errors.Is(err, errConstant.ErrInvalidCredentials):
 		return http.StatusUnauthorized
 	case errors.Is(err, errConstant.ErrForbidden):
 		return http.StatusForbidden
@@ -42,11 +45,19 @@ func httpStatusForError(err error) int {
 	case errors.Is(err, errConstant.ErrUsernameExist),
 		errors.Is(err, errConstant.ErrEmailExist):
 		return http.StatusConflict
+	case errors.Is(err, errConstant.ErrTooManyRequests):
+		return http.StatusTooManyRequests
+	case errors.Is(err, errConstant.ErrInvalidUUID),
+		errors.Is(err, errConstant.ErrPasswordDoesNotMatch):
+		return http.StatusBadRequest
 	case errors.Is(err, errConstant.ErrInternalServerError),
 		errors.Is(err, errConstant.ErrSQLError):
 		return http.StatusInternalServerError
 	default:
-		return http.StatusBadRequest
+		if errConstant.ErrMapping(err) {
+			return http.StatusBadRequest
+		}
+		return http.StatusInternalServerError
 	}
 }
 
@@ -65,7 +76,6 @@ func (u *UserController) Login(ctx *gin.Context) {
 		return
 	}
 
-	validate := validator.New()
 	err = validate.Struct(request)
 	if err != nil {
 		errMessage := http.StatusText(http.StatusUnprocessableEntity)
@@ -113,7 +123,6 @@ func (u *UserController) Register(ctx *gin.Context) {
 		return
 	}
 
-	validate := validator.New()
 	err = validate.Struct(request)
 	if err != nil {
 		errMessage := http.StatusText(http.StatusUnprocessableEntity)
@@ -139,7 +148,7 @@ func (u *UserController) Register(ctx *gin.Context) {
 	}
 
 	response.HttpResponse(response.ParamHTTPResp{
-		Code: http.StatusOK,
+		Code: http.StatusCreated,
 		Data: user.User,
 		Gin:  ctx,
 	})
@@ -161,7 +170,6 @@ func (u *UserController) Update(ctx *gin.Context) {
 		return
 	}
 
-	validate := validator.New()
 	err = validate.Struct(request)
 	if err != nil {
 		errMessage := http.StatusText(http.StatusUnprocessableEntity)
