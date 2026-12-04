@@ -34,23 +34,29 @@ func NewCategoryRoute(
 func (r *CategoryRoute) Run() {
 	group := r.group.Group("/category")
 	group.GET("", middlewares.AuthenticateWithoutToken(), r.controller.GetCategory().GetAllWithoutPagination)
+	group.GET(
+		"/pagination",
+		middlewares.Authenticate(),
+		middlewares.CheckRole([]string{constants.Admin, constants.Customer}, r.client),
+		r.controller.GetCategory().GetAllWithPagination,
+	)
 	group.GET("/:uuid", middlewares.AuthenticateWithoutToken(), r.controller.GetCategory().GetByUUID)
-	group.Use(middlewares.Authenticate())
-	group.GET("/pagination", middlewares.CheckRole([]string{
-		constants.Admin,
-		constants.Customer,
-	}, r.client),
-		r.controller.GetCategory().GetAllWithPagination)
-	group.POST("", middlewares.CheckRole([]string{
-		constants.Admin,
-	}, r.client),
-		r.controller.GetCategory().Create)
-	group.PUT("/:uuid", middlewares.CheckRole([]string{
-		constants.Admin,
-	}, r.client),
-		r.controller.GetCategory().Update)
-	group.DELETE("/:uuid", middlewares.CheckRole([]string{
-		constants.Admin,
-	}, r.client),
-		r.controller.GetCategory().Delete)
+	group.POST(
+		"",
+		middlewares.Authenticate(),
+		middlewares.CheckRole([]string{constants.Admin}, r.client),
+		r.controller.GetCategory().Create,
+	)
+	group.PUT(
+		"/:uuid",
+		middlewares.Authenticate(),
+		middlewares.CheckRole([]string{constants.Admin}, r.client),
+		r.controller.GetCategory().Update,
+	)
+	group.DELETE(
+		"/:uuid",
+		middlewares.Authenticate(),
+		middlewares.CheckRole([]string{constants.Admin}, r.client),
+		r.controller.GetCategory().Delete,
+	)
 }

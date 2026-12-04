@@ -52,6 +52,10 @@ func (u *UserClient) GetUserByToken(ctx context.Context) (*UserData, error) {
 		return nil, errs[0]
 	}
 
+	if resp == nil {
+		return nil, fmt.Errorf("user response: empty response")
+	}
+
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("user response: %s", response.Message)
 	}

@@ -45,7 +45,7 @@ type ItemResponse struct {
 	Code        string                   `json:"code"`
 	Name        string                   `json:"name"`
 	Description string                   `json:"description,omitempty"`
-	PricePerDay any                      `json:"pricePerDay"`
+	PricePerDay int                      `json:"pricePerDay"`
 	Stock       int                      `json:"stock"`
 	Status      constants.ItemStatusName `json:"status"`
 	Category    *ItemCategorySummary     `json:"category,omitempty"`

@@ -60,11 +60,17 @@ func extractBearerToken(token string) string {
 }
 
 func responseUnauthorized(c *gin.Context, message string) {
-	c.JSON(http.StatusUnauthorized, response.Response{
+	c.AbortWithStatusJSON(http.StatusUnauthorized, response.Response{
 		Status:  constants.Error,
 		Message: message,
 	})
-	c.Abort()
+}
+
+func responseForbidden(c *gin.Context, message string) {
+	c.AbortWithStatusJSON(http.StatusForbidden, response.Response{
+		Status:  constants.Error,
+		Message: message,
+	})
 }
 
 func validateAPIKey(c *gin.Context) error {
@@ -90,7 +96,7 @@ func validateAPIKey(c *gin.Context) error {
 
 func contains(roles []string, role string) bool {
 	for _, r := range roles {
-		if r == role {
+		if strings.EqualFold(r, role) {
 			return true
 		}
 	}
@@ -106,7 +112,7 @@ func CheckRole(roles []string, client clients.IClientRegistry) gin.HandlerFunc {
 		}
 
 		if !contains(roles, user.Role) {
-			responseUnauthorized(c, errConstant.ErrUnauthorized.Error())
+			responseForbidden(c, errConstant.ErrForbidden.Error())
 			return
 		}
 		c.Next()

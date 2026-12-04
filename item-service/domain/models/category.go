@@ -10,7 +10,7 @@ import (
 type Category struct {
 	ID          uint           `gorm:"primaryKey;autoIncrement"`
 	UUID        uuid.UUID      `gorm:"type:uuid;not null;uniqueIndex"`
-	Code        string         `gorm:"type:varchar(20);not null;uniqueIndex"`
+	Code        string         `gorm:"type:varchar(20);not null;uniqueIndex:idx_categories_code_active,where:deleted_at IS NULL"`
 	Name        string         `gorm:"type:varchar(100);not null"`
 	Description string         `gorm:"type:text"`
 	CreatedAt   *time.Time

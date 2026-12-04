@@ -1,6 +1,10 @@
 package config
 
-import "github.com/parnurzeal/gorequest"
+import (
+	"time"
+
+	"github.com/parnurzeal/gorequest"
+)
 
 type ClientConfig struct {
 	client       *gorequest.SuperAgent
@@ -19,6 +23,7 @@ type Option func(*ClientConfig)
 func NewClientConfig(options ...Option) IClientConfig {
 	clientConfig := &ClientConfig{
 		client: gorequest.New().
+			Timeout(10*time.Second).
 			Set("Content-Type", "application/json").
 			Set("Accept", "application/json"),
 	}

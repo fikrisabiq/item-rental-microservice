@@ -31,6 +31,7 @@ type R2Client struct {
 type IR2Client interface {
 	UploadFile(ctx context.Context, filename string, data []byte) (string, error)
 	DeleteFile(ctx context.Context, key string) error
+	ExtractObjectKey(fileURL string) (string, bool)
 }
 
 func NewR2Client(cfg R2Config) (IR2Client, error) {
@@ -58,6 +59,10 @@ func NewR2Client(cfg R2Config) (IR2Client, error) {
 }
 
 func (r *R2Client) UploadFile(ctx context.Context, filename string, data []byte) (string, error) {
+	if r.config.AccountID == "" || r.config.BucketName == "" {
+		return "", fmt.Errorf("cloudflare r2 is not configured")
+	}
+
 	const timeoutInSeconds = 60
 
 	uploadCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutInSeconds)*time.Second)
@@ -85,12 +90,19 @@ func (r *R2Client) UploadFile(ctx context.Context, filename string, data []byte)
 }
 
 func (r *R2Client) DeleteFile(ctx context.Context, key string) error {
+	if r.config.AccountID == "" || r.config.BucketName == "" {
+		return fmt.Errorf("cloudflare r2 is not configured")
+	}
+
 	const timeoutInSeconds = 30
 
 	deleteCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutInSeconds)*time.Second)
 	defer cancel()
 
 	cleanKey := strings.TrimLeft(key, "/")
+	if cleanKey == "" {
+		return nil
+	}
 	_, err := r.client.DeleteObject(deleteCtx, &s3.DeleteObjectInput{
 		Bucket: aws.String(r.config.BucketName),
 		Key:    aws.String(cleanKey),
@@ -101,4 +113,29 @@ func (r *R2Client) DeleteFile(ctx context.Context, key string) error {
 	}
 
 	return nil
+}
+
+func (r *R2Client) ExtractObjectKey(fileURL string) (string, bool) {
+	trimmed := strings.TrimSpace(fileURL)
+	if trimmed == "" {
+		return "", false
+	}
+
+	if r.config.PublicURL != "" {
+		prefix := strings.TrimRight(r.config.PublicURL, "/") + "/"
+		if strings.HasPrefix(trimmed, prefix) {
+			key := strings.TrimLeft(strings.TrimPrefix(trimmed, prefix), "/")
+			return key, key != ""
+		}
+	}
+
+	if r.config.AccountID != "" && r.config.BucketName != "" {
+		prefix := fmt.Sprintf("https://%s.r2.cloudflarestorage.com/%s/", r.config.AccountID, r.config.BucketName)
+		if strings.HasPrefix(trimmed, prefix) {
+			key := strings.TrimLeft(strings.TrimPrefix(trimmed, prefix), "/")
+			return key, key != ""
+		}
+	}
+
+	return "", false
 }

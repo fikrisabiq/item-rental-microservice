@@ -1,8 +1,11 @@
 package controllers
 
 import (
+	"errors"
 	errValidation "item-service/common/error"
 	"item-service/common/response"
+	errConstant "item-service/constants/error"
+	errCategory "item-service/constants/error/category"
 	"item-service/domain/dto"
 	"item-service/services"
 	"net/http"
@@ -28,13 +31,35 @@ func NewCategoryController(service services.IServiceRegistry) ICategoryControlle
 	return &CategoryController{service: service}
 }
 
+func httpStatusForCategoryError(err error) int {
+	switch {
+	case errors.Is(err, errConstant.ErrUnauthorized),
+		errors.Is(err, errConstant.ErrInvalidToken):
+		return http.StatusUnauthorized
+	case errors.Is(err, errConstant.ErrForbidden):
+		return http.StatusForbidden
+	case errors.Is(err, errCategory.ErrCategoryNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, errCategory.ErrCategoryCodeExists),
+		errors.Is(err, errCategory.ErrCategoryHasItems):
+		return http.StatusConflict
+	case errors.Is(err, errConstant.ErrInternalServerError),
+		errors.Is(err, errConstant.ErrSQLError):
+		return http.StatusInternalServerError
+	default:
+		return http.StatusBadRequest
+	}
+}
+
 func (ctrl *CategoryController) GetAllWithPagination(c *gin.Context) {
 	var params dto.CategoryRequestParam
 	if err := c.ShouldBindQuery(&params); err != nil {
+		errMessage := http.StatusText(http.StatusBadRequest)
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
-			Err:  err,
-			Gin:  c,
+			Code:    http.StatusBadRequest,
+			Err:     err,
+			Message: &errMessage,
+			Gin:     c,
 		})
 		return
 	}
@@ -56,7 +81,7 @@ func (ctrl *CategoryController) GetAllWithPagination(c *gin.Context) {
 	result, err := ctrl.service.GetCategory().GetAllWithPagination(c.Request.Context(), &params)
 	if err != nil {
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
+			Code: httpStatusForCategoryError(err),
 			Err:  err,
 			Gin:  c,
 		})
@@ -74,7 +99,7 @@ func (ctrl *CategoryController) GetAllWithoutPagination(c *gin.Context) {
 	result, err := ctrl.service.GetCategory().GetAllWithoutPagination(c.Request.Context())
 	if err != nil {
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
+			Code: httpStatusForCategoryError(err),
 			Err:  err,
 			Gin:  c,
 		})
@@ -92,7 +117,7 @@ func (ctrl *CategoryController) GetByUUID(c *gin.Context) {
 	result, err := ctrl.service.GetCategory().GetByUUID(c.Request.Context(), c.Param("uuid"))
 	if err != nil {
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
+			Code: httpStatusForCategoryError(err),
 			Err:  err,
 			Gin:  c,
 		})
@@ -109,10 +134,12 @@ func (ctrl *CategoryController) GetByUUID(c *gin.Context) {
 func (ctrl *CategoryController) Create(c *gin.Context) {
 	var request dto.CategoryRequest
 	if err := c.ShouldBindJSON(&request); err != nil {
+		errMessage := http.StatusText(http.StatusBadRequest)
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
-			Err:  err,
-			Gin:  c,
+			Code:    http.StatusBadRequest,
+			Err:     err,
+			Message: &errMessage,
+			Gin:     c,
 		})
 		return
 	}
@@ -134,7 +161,7 @@ func (ctrl *CategoryController) Create(c *gin.Context) {
 	result, err := ctrl.service.GetCategory().Create(c.Request.Context(), &request)
 	if err != nil {
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
+			Code: httpStatusForCategoryError(err),
 			Err:  err,
 			Gin:  c,
 		})
@@ -151,10 +178,12 @@ func (ctrl *CategoryController) Create(c *gin.Context) {
 func (ctrl *CategoryController) Update(c *gin.Context) {
 	var request dto.UpdateCategoryRequest
 	if err := c.ShouldBindJSON(&request); err != nil {
+		errMessage := http.StatusText(http.StatusBadRequest)
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
-			Err:  err,
-			Gin:  c,
+			Code:    http.StatusBadRequest,
+			Err:     err,
+			Message: &errMessage,
+			Gin:     c,
 		})
 		return
 	}
@@ -176,7 +205,7 @@ func (ctrl *CategoryController) Update(c *gin.Context) {
 	result, err := ctrl.service.GetCategory().Update(c.Request.Context(), c.Param("uuid"), &request)
 	if err != nil {
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
+			Code: httpStatusForCategoryError(err),
 			Err:  err,
 			Gin:  c,
 		})
@@ -193,7 +222,7 @@ func (ctrl *CategoryController) Update(c *gin.Context) {
 func (ctrl *CategoryController) Delete(c *gin.Context) {
 	if err := ctrl.service.GetCategory().Delete(c.Request.Context(), c.Param("uuid")); err != nil {
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
+			Code: httpStatusForCategoryError(err),
 			Err:  err,
 			Gin:  c,
 		})

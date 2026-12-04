@@ -15,9 +15,16 @@ import (
 	"item-service/repositories"
 	"mime/multipart"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sirupsen/logrus"
+)
+
+const (
+	maxUploadImages = 10
+	maxImageSize    = 5 * 1024 * 1024
 )
 
 type ItemService struct {
@@ -48,13 +55,7 @@ func NewItemService(repository repositories.IRepositoryRegistry, r2Client r2.IR2
 	}
 }
 
-func mapItemToResponse(item models.Item, formatPrice bool) dto.ItemResponse {
-	var price any = item.PricePerDay
-	if formatPrice {
-		priceFloat := float64(item.PricePerDay)
-		price = util.RupiahFormat(&priceFloat)
-	}
-
+func mapItemToResponse(item models.Item) dto.ItemResponse {
 	var categorySummary *dto.ItemCategorySummary
 	if item.Category.ID != 0 {
 		categorySummary = &dto.ItemCategorySummary{
@@ -64,31 +65,37 @@ func mapItemToResponse(item models.Item, formatPrice bool) dto.ItemResponse {
 		}
 	}
 
+	images := []string(item.Images)
+	if images == nil {
+		images = []string{}
+	}
+
 	return dto.ItemResponse{
 		UUID:        item.UUID,
 		Code:        item.Code,
 		Name:        item.Name,
 		Description: item.Description,
-		PricePerDay: price,
+		PricePerDay: item.PricePerDay,
 		Stock:       item.Stock,
 		Status:      item.Status.GetStatusString(),
 		Category:    categorySummary,
-		Images:      item.Images,
+		Images:      images,
 		CreatedAt:   item.CreatedAt,
 		UpdatedAt:   item.UpdatedAt,
 	}
 }
 
 func (i *ItemService) resolveCategoryFilter(ctx context.Context, categoryUUID *string) (*uint, error) {
-	if categoryUUID == nil || *categoryUUID == "" {
+	if categoryUUID == nil || strings.TrimSpace(*categoryUUID) == "" {
 		return nil, nil
 	}
 
-	if _, err := uuid.Parse(*categoryUUID); err != nil {
+	trimmed := strings.TrimSpace(*categoryUUID)
+	if _, err := uuid.Parse(trimmed); err != nil {
 		return nil, errConstant.ErrInvalidUUID
 	}
 
-	category, err := i.repository.GetCategory().FindByUUID(ctx, *categoryUUID)
+	category, err := i.repository.GetCategory().FindByUUID(ctx, trimmed)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +119,7 @@ func (i *ItemService) GetAllWithPagination(
 
 	results := make([]dto.ItemResponse, 0, len(items))
 	for _, item := range items {
-		results = append(results, mapItemToResponse(item, false))
+		results = append(results, mapItemToResponse(item))
 	}
 
 	pagination := util.PaginationParam{
@@ -139,7 +146,7 @@ func (i *ItemService) GetAllWithoutPagination(ctx context.Context, categoryUUID 
 
 	results := make([]dto.ItemResponse, 0, len(items))
 	for _, item := range items {
-		results = append(results, mapItemToResponse(item, false))
+		results = append(results, mapItemToResponse(item))
 	}
 
 	return results, nil
@@ -155,21 +162,20 @@ func (i *ItemService) GetByUUID(ctx context.Context, itemUUID string) (*dto.Item
 		return nil, err
 	}
 
-	result := mapItemToResponse(*item, true)
+	result := mapItemToResponse(*item)
 	return &result, nil
 }
 
 func (i *ItemService) validateUpload(images []multipart.FileHeader) error {
-	if len(images) == 0 {
+	if len(images) == 0 || len(images) > maxUploadImages {
 		return errConstant.ErrInvalidUploadFile
 	}
 
-	const maxFileSize = 5 * 1024 * 1024
 	for _, image := range images {
 		if image.Size <= 0 {
 			return errConstant.ErrInvalidUploadFile
 		}
-		if image.Size > maxFileSize {
+		if image.Size > maxImageSize {
 			return errConstant.ErrSizeTooBig
 		}
 	}
@@ -177,58 +183,90 @@ func (i *ItemService) validateUpload(images []multipart.FileHeader) error {
 	return nil
 }
 
-func (i *ItemService) processAndUploadImage(ctx context.Context, image multipart.FileHeader) (string, error) {
+func (i *ItemService) processAndUploadImage(ctx context.Context, image multipart.FileHeader) (string, string, error) {
 	file, err := image.Open()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer file.Close()
 
 	buffer := new(bytes.Buffer)
-	if _, err = io.Copy(buffer, file); err != nil {
-		return "", err
+	if _, err = io.Copy(buffer, io.LimitReader(file, maxImageSize+1)); err != nil {
+		return "", "", err
 	}
 
 	data := buffer.Bytes()
+	if len(data) == 0 {
+		return "", "", errConstant.ErrInvalidUploadFile
+	}
+	if len(data) > maxImageSize {
+		return "", "", errConstant.ErrSizeTooBig
+	}
+
 	detectedType := http.DetectContentType(data)
 	ext, ok := allowedImageMimeTypes[detectedType]
 	if !ok {
-		return "", errConstant.ErrInvalidFileType
+		return "", "", errConstant.ErrInvalidFileType
 	}
 
 	objectKey := fmt.Sprintf("items/%s-%s%s", time.Now().Format("20060102150405"), uuid.New().String(), ext)
 	url, err := i.r2.UploadFile(ctx, objectKey, data)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 
-	return url, nil
+	return url, objectKey, nil
 }
 
-func (i *ItemService) uploadImages(ctx context.Context, images []multipart.FileHeader) ([]string, error) {
+func (i *ItemService) cleanupUploadedKeys(ctx context.Context, keys []string) {
+	for _, key := range keys {
+		if err := i.r2.DeleteFile(ctx, key); err != nil {
+			logrus.Warnf("failed to cleanup r2 object %s: %v", key, err)
+		}
+	}
+}
+
+func (i *ItemService) cleanupImageURLs(ctx context.Context, urls []string) {
+	for _, u := range urls {
+		if key, ok := i.r2.ExtractObjectKey(u); ok {
+			if err := i.r2.DeleteFile(ctx, key); err != nil {
+				logrus.Warnf("failed to delete replaced r2 object %s: %v", key, err)
+			}
+		}
+	}
+}
+
+func (i *ItemService) uploadImages(ctx context.Context, images []multipart.FileHeader) ([]string, []string, error) {
 	if err := i.validateUpload(images); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	urls := make([]string, 0, len(images))
+	keys := make([]string, 0, len(images))
 	for _, image := range images {
-		url, err := i.processAndUploadImage(ctx, image)
+		url, key, err := i.processAndUploadImage(ctx, image)
 		if err != nil {
-			return nil, err
+			i.cleanupUploadedKeys(ctx, keys)
+			return nil, nil, err
 		}
 		urls = append(urls, url)
+		keys = append(keys, key)
 	}
 
-	return urls, nil
+	return urls, keys, nil
 }
 
 func (i *ItemService) Create(ctx context.Context, request *dto.ItemRequest) (*dto.ItemResponse, error) {
+	code := strings.TrimSpace(request.Code)
+	name := strings.TrimSpace(request.Name)
+	description := strings.TrimSpace(request.Description)
+
 	category, err := i.repository.GetCategory().FindByUUID(ctx, request.CategoryID)
 	if err != nil {
 		return nil, err
 	}
 
-	existing, err := i.repository.GetItem().FindByCode(ctx, request.Code)
+	existing, err := i.repository.GetItem().FindByCode(ctx, code)
 	if err != nil {
 		return nil, err
 	}
@@ -236,26 +274,27 @@ func (i *ItemService) Create(ctx context.Context, request *dto.ItemRequest) (*dt
 		return nil, errItem.ErrItemCodeExists
 	}
 
-	imageURLs, err := i.uploadImages(ctx, request.Images)
+	imageURLs, uploadedKeys, err := i.uploadImages(ctx, request.Images)
 	if err != nil {
 		return nil, err
 	}
 
 	item, err := i.repository.GetItem().Create(ctx, &models.Item{
 		CategoryID:  category.ID,
-		Code:        request.Code,
-		Name:        request.Name,
-		Description: request.Description,
+		Code:        code,
+		Name:        name,
+		Description: description,
 		PricePerDay: request.PricePerDay,
 		Stock:       request.Stock,
 		Status:      constants.Available,
 		Images:      imageURLs,
 	})
 	if err != nil {
+		i.cleanupUploadedKeys(ctx, uploadedKeys)
 		return nil, err
 	}
 
-	response := mapItemToResponse(*item, false)
+	response := mapItemToResponse(*item)
 	return &response, nil
 }
 
@@ -278,8 +317,12 @@ func (i *ItemService) Update(
 		return nil, err
 	}
 
-	if request.Code != item.Code {
-		existing, err := i.repository.GetItem().FindByCode(ctx, request.Code)
+	code := strings.TrimSpace(request.Code)
+	name := strings.TrimSpace(request.Name)
+	description := strings.TrimSpace(request.Description)
+
+	if code != item.Code {
+		existing, err := i.repository.GetItem().FindByCode(ctx, code)
 		if err != nil {
 			return nil, err
 		}
@@ -290,38 +333,50 @@ func (i *ItemService) Update(
 
 	status := item.Status
 	if request.Status != "" {
-		parsedStatus, ok := constants.ItemStatusName(request.Status).GetStatusInt()
+		parsedStatus, ok := constants.ItemStatusName(strings.TrimSpace(request.Status)).GetStatusInt()
 		if !ok {
 			return nil, errItem.ErrItemInvalidStatus
 		}
 		status = parsedStatus
 	}
 
-	var imageURLs []string
+	var (
+		imageURLs    []string
+		uploadedKeys []string
+		oldImages    []string
+	)
 	if len(request.Images) == 0 {
 		imageURLs = item.Images
 	} else {
-		imageURLs, err = i.uploadImages(ctx, request.Images)
+		imageURLs, uploadedKeys, err = i.uploadImages(ctx, request.Images)
 		if err != nil {
 			return nil, err
 		}
+		oldImages = item.Images
 	}
 
 	updated, err := i.repository.GetItem().Update(ctx, itemUUID, &models.Item{
 		CategoryID:  category.ID,
-		Code:        request.Code,
-		Name:        request.Name,
-		Description: request.Description,
+		Code:        code,
+		Name:        name,
+		Description: description,
 		PricePerDay: request.PricePerDay,
 		Stock:       request.Stock,
 		Status:      status,
 		Images:      imageURLs,
 	})
 	if err != nil {
+		if len(uploadedKeys) > 0 {
+			i.cleanupUploadedKeys(ctx, uploadedKeys)
+		}
 		return nil, err
 	}
 
-	response := mapItemToResponse(*updated, false)
+	if len(oldImages) > 0 {
+		i.cleanupImageURLs(ctx, oldImages)
+	}
+
+	response := mapItemToResponse(*updated)
 	return &response, nil
 }
 
@@ -331,21 +386,21 @@ func (i *ItemService) UpdateStatus(ctx context.Context, request *dto.UpdateItemS
 		return errItem.ErrItemInvalidStatus
 	}
 
+	uniqueIDs := make([]string, 0, len(request.ItemIDs))
+	seen := make(map[string]struct{}, len(request.ItemIDs))
 	for _, id := range request.ItemIDs {
-		if _, err := uuid.Parse(id); err != nil {
+		parsed, err := uuid.Parse(strings.TrimSpace(id))
+		if err != nil {
 			return errConstant.ErrInvalidUUID
 		}
-
-		if _, err := i.repository.GetItem().FindByUUID(ctx, id); err != nil {
-			return err
-		}
-
-		if err := i.repository.GetItem().UpdateStatus(ctx, status, id); err != nil {
-			return err
+		normalized := parsed.String()
+		if _, exists := seen[normalized]; !exists {
+			seen[normalized] = struct{}{}
+			uniqueIDs = append(uniqueIDs, normalized)
 		}
 	}
 
-	return nil
+	return i.repository.GetItem().UpdateStatusBatch(ctx, status, uniqueIDs)
 }
 
 func (i *ItemService) Delete(ctx context.Context, itemUUID string) error {

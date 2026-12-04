@@ -8,6 +8,7 @@ import (
 	"item-service/domain/dto"
 	"item-service/domain/models"
 	"item-service/repositories"
+	"strings"
 
 	"github.com/google/uuid"
 )
@@ -103,7 +104,11 @@ func (c *CategoryService) GetByUUID(ctx context.Context, categoryUUID string) (*
 }
 
 func (c *CategoryService) Create(ctx context.Context, request *dto.CategoryRequest) (*dto.CategoryResponse, error) {
-	existing, err := c.repository.GetCategory().FindByCode(ctx, request.Code)
+	code := strings.TrimSpace(request.Code)
+	name := strings.TrimSpace(request.Name)
+	description := strings.TrimSpace(request.Description)
+
+	existing, err := c.repository.GetCategory().FindByCode(ctx, code)
 	if err != nil {
 		return nil, err
 	}
@@ -112,9 +117,9 @@ func (c *CategoryService) Create(ctx context.Context, request *dto.CategoryReque
 	}
 
 	category, err := c.repository.GetCategory().Create(ctx, &models.Category{
-		Code:        request.Code,
-		Name:        request.Name,
-		Description: request.Description,
+		Code:        code,
+		Name:        name,
+		Description: description,
 	})
 	if err != nil {
 		return nil, err
@@ -146,8 +151,12 @@ func (c *CategoryService) Update(
 		return nil, err
 	}
 
-	if request.Code != category.Code {
-		existing, err := c.repository.GetCategory().FindByCode(ctx, request.Code)
+	code := strings.TrimSpace(request.Code)
+	name := strings.TrimSpace(request.Name)
+	description := strings.TrimSpace(request.Description)
+
+	if code != category.Code {
+		existing, err := c.repository.GetCategory().FindByCode(ctx, code)
 		if err != nil {
 			return nil, err
 		}
@@ -157,9 +166,9 @@ func (c *CategoryService) Update(
 	}
 
 	updated, err := c.repository.GetCategory().Update(ctx, categoryUUID, &models.Category{
-		Code:        request.Code,
-		Name:        request.Name,
-		Description: request.Description,
+		Code:        code,
+		Name:        name,
+		Description: description,
 	})
 	if err != nil {
 		return nil, err

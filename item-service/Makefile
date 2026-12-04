@@ -15,7 +15,7 @@ watch: ## Run the service with hot reload
 
 ## Build:
 build: ## Build the service
-go build -o $(SERVICE_NAME)
+	go build -o $(SERVICE_NAME)
 
 ## Docker:
 DOCKER_USER ?=

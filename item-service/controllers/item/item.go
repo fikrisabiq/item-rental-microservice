@@ -1,8 +1,12 @@
 package controllers
 
 import (
+	"errors"
 	errValidation "item-service/common/error"
 	"item-service/common/response"
+	errConstant "item-service/constants/error"
+	errCategory "item-service/constants/error/category"
+	errItem "item-service/constants/error/item"
 	"item-service/domain/dto"
 	"item-service/services"
 	"net/http"
@@ -30,13 +34,38 @@ func NewItemController(service services.IServiceRegistry) IItemController {
 	return &ItemController{service: service}
 }
 
+func httpStatusForItemError(err error) int {
+	switch {
+	case errors.Is(err, errConstant.ErrUnauthorized),
+		errors.Is(err, errConstant.ErrInvalidToken):
+		return http.StatusUnauthorized
+	case errors.Is(err, errConstant.ErrForbidden):
+		return http.StatusForbidden
+	case errors.Is(err, errItem.ErrItemNotFound),
+		errors.Is(err, errCategory.ErrCategoryNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, errItem.ErrItemCodeExists),
+		errors.Is(err, errItem.ErrItemInsufficientStock):
+		return http.StatusConflict
+	case errors.Is(err, errConstant.ErrSizeTooBig):
+		return http.StatusRequestEntityTooLarge
+	case errors.Is(err, errConstant.ErrInternalServerError),
+		errors.Is(err, errConstant.ErrSQLError):
+		return http.StatusInternalServerError
+	default:
+		return http.StatusBadRequest
+	}
+}
+
 func (ctrl *ItemController) GetAllWithPagination(c *gin.Context) {
 	var params dto.ItemRequestParam
 	if err := c.ShouldBindQuery(&params); err != nil {
+		errMessage := http.StatusText(http.StatusBadRequest)
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
-			Err:  err,
-			Gin:  c,
+			Code:    http.StatusBadRequest,
+			Err:     err,
+			Message: &errMessage,
+			Gin:     c,
 		})
 		return
 	}
@@ -58,7 +87,7 @@ func (ctrl *ItemController) GetAllWithPagination(c *gin.Context) {
 	result, err := ctrl.service.GetItem().GetAllWithPagination(c.Request.Context(), &params)
 	if err != nil {
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
+			Code: httpStatusForItemError(err),
 			Err:  err,
 			Gin:  c,
 		})
@@ -81,7 +110,7 @@ func (ctrl *ItemController) GetAllWithoutPagination(c *gin.Context) {
 	result, err := ctrl.service.GetItem().GetAllWithoutPagination(c.Request.Context(), categoryUUID)
 	if err != nil {
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
+			Code: httpStatusForItemError(err),
 			Err:  err,
 			Gin:  c,
 		})
@@ -99,7 +128,7 @@ func (ctrl *ItemController) GetByUUID(c *gin.Context) {
 	result, err := ctrl.service.GetItem().GetByUUID(c.Request.Context(), c.Param("uuid"))
 	if err != nil {
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
+			Code: httpStatusForItemError(err),
 			Err:  err,
 			Gin:  c,
 		})
@@ -116,10 +145,12 @@ func (ctrl *ItemController) GetByUUID(c *gin.Context) {
 func (ctrl *ItemController) Create(c *gin.Context) {
 	var request dto.ItemRequest
 	if err := c.ShouldBindWith(&request, binding.FormMultipart); err != nil {
+		errMessage := http.StatusText(http.StatusBadRequest)
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
-			Err:  err,
-			Gin:  c,
+			Code:    http.StatusBadRequest,
+			Err:     err,
+			Message: &errMessage,
+			Gin:     c,
 		})
 		return
 	}
@@ -141,7 +172,7 @@ func (ctrl *ItemController) Create(c *gin.Context) {
 	result, err := ctrl.service.GetItem().Create(c.Request.Context(), &request)
 	if err != nil {
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
+			Code: httpStatusForItemError(err),
 			Err:  err,
 			Gin:  c,
 		})
@@ -158,10 +189,12 @@ func (ctrl *ItemController) Create(c *gin.Context) {
 func (ctrl *ItemController) Update(c *gin.Context) {
 	var request dto.UpdateItemRequest
 	if err := c.ShouldBindWith(&request, binding.FormMultipart); err != nil {
+		errMessage := http.StatusText(http.StatusBadRequest)
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
-			Err:  err,
-			Gin:  c,
+			Code:    http.StatusBadRequest,
+			Err:     err,
+			Message: &errMessage,
+			Gin:     c,
 		})
 		return
 	}
@@ -183,7 +216,7 @@ func (ctrl *ItemController) Update(c *gin.Context) {
 	result, err := ctrl.service.GetItem().Update(c.Request.Context(), c.Param("uuid"), &request)
 	if err != nil {
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
+			Code: httpStatusForItemError(err),
 			Err:  err,
 			Gin:  c,
 		})
@@ -200,10 +233,12 @@ func (ctrl *ItemController) Update(c *gin.Context) {
 func (ctrl *ItemController) UpdateStatus(c *gin.Context) {
 	var request dto.UpdateItemStatusRequest
 	if err := c.ShouldBindJSON(&request); err != nil {
+		errMessage := http.StatusText(http.StatusBadRequest)
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
-			Err:  err,
-			Gin:  c,
+			Code:    http.StatusBadRequest,
+			Err:     err,
+			Message: &errMessage,
+			Gin:     c,
 		})
 		return
 	}
@@ -224,7 +259,7 @@ func (ctrl *ItemController) UpdateStatus(c *gin.Context) {
 
 	if err := ctrl.service.GetItem().UpdateStatus(c.Request.Context(), &request); err != nil {
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
+			Code: httpStatusForItemError(err),
 			Err:  err,
 			Gin:  c,
 		})
@@ -240,7 +275,7 @@ func (ctrl *ItemController) UpdateStatus(c *gin.Context) {
 func (ctrl *ItemController) Delete(c *gin.Context) {
 	if err := ctrl.service.GetItem().Delete(c.Request.Context(), c.Param("uuid")); err != nil {
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
+			Code: httpStatusForItemError(err),
 			Err:  err,
 			Gin:  c,
 		})

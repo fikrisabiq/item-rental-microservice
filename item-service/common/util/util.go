@@ -33,27 +33,41 @@ type PaginationResult struct {
 }
 
 func GeneratePagination(params PaginationParam) PaginationResult {
-	totalPage := int(math.Ceil(float64(params.Count) / float64(params.Limit)))
-
-	var (
-		nextPage     int
-		previousPage int
-	)
-	if params.Page < totalPage {
-		nextPage = params.Page + 1
+	limit := params.Limit
+	if limit <= 0 {
+		limit = 10
+	}
+	page := params.Page
+	if page < 1 {
+		page = 1
 	}
 
-	if params.Page > 1 {
-		previousPage = params.Page - 1
+	totalPage := int(math.Ceil(float64(params.Count) / float64(limit)))
+
+	var (
+		nextPage     *int
+		previousPage *int
+	)
+	if page < totalPage {
+		next := page + 1
+		nextPage = &next
+	}
+
+	if page > 1 && totalPage > 0 {
+		prev := page - 1
+		if prev > totalPage {
+			prev = totalPage
+		}
+		previousPage = &prev
 	}
 
 	result := PaginationResult{
 		TotalPage:    totalPage,
 		TotalData:    params.Count,
-		NextPage:     &nextPage,
-		PreviousPage: &previousPage,
-		Page:         params.Page,
-		Limit:        params.Limit,
+		NextPage:     nextPage,
+		PreviousPage: previousPage,
+		Page:         page,
+		Limit:        limit,
 		Data:         params.Data,
 	}
 	return result
@@ -107,6 +121,10 @@ func SetEnvFromConsulKV(v *viper.Viper) error {
 	}
 
 	for k, v := range env {
+		if v == nil {
+			continue
+		}
+
 		var (
 			valOf = reflect.ValueOf(v)
 			val   string
@@ -115,16 +133,16 @@ func SetEnvFromConsulKV(v *viper.Viper) error {
 		switch valOf.Kind() {
 		case reflect.String:
 			val = valOf.String()
-		case reflect.Int:
-			val = strconv.Itoa(int(valOf.Int()))
-		case reflect.Uint:
-			val = strconv.Itoa(int(valOf.Uint()))
-		case reflect.Float32:
-			val = strconv.Itoa(int(valOf.Float()))
-		case reflect.Float64:
-			val = strconv.Itoa(int(valOf.Float()))
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			val = strconv.FormatInt(valOf.Int(), 10)
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+			val = strconv.FormatUint(valOf.Uint(), 10)
+		case reflect.Float32, reflect.Float64:
+			val = strconv.FormatFloat(valOf.Float(), 'f', -1, 64)
 		case reflect.Bool:
 			val = strconv.FormatBool(valOf.Bool())
+		default:
+			continue
 		}
 
 		err = os.Setenv(k, val)

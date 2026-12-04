@@ -34,24 +34,30 @@ func NewItemRoute(
 func (r *ItemRoute) Run() {
 	group := r.group.Group("/item")
 	group.GET("", middlewares.AuthenticateWithoutToken(), r.controller.GetItem().GetAllWithoutPagination)
-	group.GET("/:uuid", middlewares.AuthenticateWithoutToken(), r.controller.GetItem().GetByUUID)
+	group.GET(
+		"/pagination",
+		middlewares.Authenticate(),
+		middlewares.CheckRole([]string{constants.Admin, constants.Customer}, r.client),
+		r.controller.GetItem().GetAllWithPagination,
+	)
 	group.PATCH("/status", middlewares.AuthenticateWithoutToken(), r.controller.GetItem().UpdateStatus)
-	group.Use(middlewares.Authenticate())
-	group.GET("/pagination", middlewares.CheckRole([]string{
-		constants.Admin,
-		constants.Customer,
-	}, r.client),
-		r.controller.GetItem().GetAllWithPagination)
-	group.POST("", middlewares.CheckRole([]string{
-		constants.Admin,
-	}, r.client),
-		r.controller.GetItem().Create)
-	group.PUT("/:uuid", middlewares.CheckRole([]string{
-		constants.Admin,
-	}, r.client),
-		r.controller.GetItem().Update)
-	group.DELETE("/:uuid", middlewares.CheckRole([]string{
-		constants.Admin,
-	}, r.client),
-		r.controller.GetItem().Delete)
+	group.GET("/:uuid", middlewares.AuthenticateWithoutToken(), r.controller.GetItem().GetByUUID)
+	group.POST(
+		"",
+		middlewares.Authenticate(),
+		middlewares.CheckRole([]string{constants.Admin}, r.client),
+		r.controller.GetItem().Create,
+	)
+	group.PUT(
+		"/:uuid",
+		middlewares.Authenticate(),
+		middlewares.CheckRole([]string{constants.Admin}, r.client),
+		r.controller.GetItem().Update,
+	)
+	group.DELETE(
+		"/:uuid",
+		middlewares.Authenticate(),
+		middlewares.CheckRole([]string{constants.Admin}, r.client),
+		r.controller.GetItem().Delete,
+	)
 }

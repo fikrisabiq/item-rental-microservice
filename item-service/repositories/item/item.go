@@ -28,6 +28,7 @@ type IItemRepository interface {
 	Create(context.Context, *models.Item) (*models.Item, error)
 	Update(context.Context, string, *models.Item) (*models.Item, error)
 	UpdateStatus(context.Context, constants.ItemStatus, string) error
+	UpdateStatusBatch(context.Context, constants.ItemStatus, []string) error
 	Delete(context.Context, string) error
 }
 
@@ -202,16 +203,39 @@ func (i *ItemRepository) UpdateStatus(
 	status constants.ItemStatus,
 	itemUUID string,
 ) error {
-	err := i.db.
+	result := i.db.
 		WithContext(ctx).
 		Model(&models.Item{}).
 		Where("uuid = ?", itemUUID).
-		Update("status", status).
-		Error
-	if err != nil {
+		Update("status", status)
+	if result.Error != nil {
 		return errWrap.WrapError(errConstant.ErrSQLError)
 	}
+	if result.RowsAffected == 0 {
+		return errWrap.WrapError(errItem.ErrItemNotFound)
+	}
 	return nil
+}
+
+func (i *ItemRepository) UpdateStatusBatch(
+	ctx context.Context,
+	status constants.ItemStatus,
+	itemUUIDs []string,
+) error {
+	return i.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var count int64
+		if err := tx.Model(&models.Item{}).Where("uuid IN ?", itemUUIDs).Count(&count).Error; err != nil {
+			return errWrap.WrapError(errConstant.ErrSQLError)
+		}
+		if count != int64(len(itemUUIDs)) {
+			return errWrap.WrapError(errItem.ErrItemNotFound)
+		}
+
+		if err := tx.Model(&models.Item{}).Where("uuid IN ?", itemUUIDs).Update("status", status).Error; err != nil {
+			return errWrap.WrapError(errConstant.ErrSQLError)
+		}
+		return nil
+	})
 }
 
 func (i *ItemRepository) Delete(ctx context.Context, itemUUID string) error {
