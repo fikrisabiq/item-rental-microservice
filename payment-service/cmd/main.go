@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"encoding/base64"
 	"fmt"
 	"github.com/didip/tollbooth"
 	"github.com/didip/tollbooth/limiter"
@@ -11,7 +10,7 @@ import (
 	"net/http"
 	"payment-service/clients"
 	midtransClient "payment-service/clients/midtrans"
-	"payment-service/common/gcs"
+	"payment-service/common/r2"
 	"payment-service/common/response"
 	"payment-service/config"
 	"payment-service/constants"
@@ -50,7 +49,7 @@ var command = &cobra.Command{
 			panic(err)
 		}
 
-		gcs := initGCS()
+		r2Client := initR2()
 		kafka := kafkaClient.NewKafkaRegistry(config.Config.Kafka.Brokers)
 		midtrans := midtransClient.NewMidtransClient(
 			config.Config.Midtrans.ServerKey,
@@ -58,7 +57,7 @@ var command = &cobra.Command{
 		)
 		client := clients.NewClientRegistry()
 		repository := repositories.NewRepositoryRegistry(db)
-		service := services.NewServiceRegistry(repository, gcs, kafka, midtrans)
+		service := services.NewServiceRegistry(repository, r2Client, kafka, midtrans)
 		controller := controllers.NewControllerRegistry(service)
 
 		router := gin.Default()
@@ -109,29 +108,16 @@ func Run() {
 	}
 }
 
-func initGCS() gcs.IGCSClient {
-	decode, err := base64.StdEncoding.DecodeString(config.Config.GCSPrivateKey)
+func initR2() r2.IR2Client {
+	r2Client, err := r2.NewR2Client(r2.R2Config{
+		AccountID:       config.Config.R2.AccountID,
+		AccessKeyID:     config.Config.R2.AccessKeyID,
+		SecretAccessKey: config.Config.R2.SecretAccessKey,
+		BucketName:      config.Config.R2.BucketName,
+		PublicURL:       config.Config.R2.PublicURL,
+	})
 	if err != nil {
 		panic(err)
 	}
-
-	stringPrivateKey := string(decode)
-	gcsServiceAccount := gcs.ServiceAccountKeyJSON{
-		Type:                    config.Config.GCSType,
-		ProjectID:               config.Config.GCSProjectID,
-		PrivateKeyID:            config.Config.GCSPrivateKeyID,
-		PrivateKey:              stringPrivateKey,
-		ClientEmail:             config.Config.GCSClientEmail,
-		ClientID:                config.Config.GCSClientID,
-		AuthURI:                 config.Config.GCSAuthURI,
-		TokenURI:                config.Config.GCSTokenURI,
-		AuthProviderX509CertURL: config.Config.GCSAuthProviderX509CertURL,
-		ClientX509CertURL:       config.Config.GCSClientX509CertURL,
-		UniverseDomain:          config.Config.GCSUniverseDomain,
-	}
-	gcsClient := gcs.NewGCSClient(
-		gcsServiceAccount,
-		config.Config.GCSBucketName,
-	)
-	return gcsClient
+	return r2Client
 }

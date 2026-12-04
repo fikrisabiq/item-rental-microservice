@@ -10,28 +10,17 @@ import (
 var Config AppConfig
 
 type AppConfig struct {
-	Port                       int             `json:"port"`
-	AppName                    string          `json:"appName"`
-	AppEnv                     string          `json:"appEnv"`
-	SignatureKey               string          `json:"signatureKey"`
-	Database                   Database        `json:"database"`
-	RateLimiterMaxRequest      float64         `json:"rateLimiterMaxRequest"`
-	RateLimiterTimeSecond      int             `json:"rateLimiterTimeSecond"`
-	InternalService            InternalService `json:"internalService"`
-	GCSType                    string          `json:"gcsType"`
-	GCSProjectID               string          `json:"gcsProjectID"`
-	GCSPrivateKeyID            string          `json:"gcsPrivateKeyID"`
-	GCSPrivateKey              string          `json:"gcsPrivateKey"`
-	GCSClientEmail             string          `json:"gcsClientEmail"`
-	GCSClientID                string          `json:"gcsClientID"`
-	GCSAuthURI                 string          `json:"gcsAuthURI"`
-	GCSTokenURI                string          `json:"gcsTokenURI"`
-	GCSAuthProviderX509CertURL string          `json:"gcsAuthProviderX509CertURL"`
-	GCSClientX509CertURL       string          `json:"gcsClientX509CertURL"`
-	GCSUniverseDomain          string          `json:"gcsUniverseDomain"`
-	GCSBucketName              string          `json:"gcsBucketName"`
-	Kafka                      Kafka           `json:"kafka"`
-	Midtrans                   Midtrans        `json:"midtrans"`
+	Port                  int             `json:"port"`
+	AppName               string          `json:"appName"`
+	AppEnv                string          `json:"appEnv"`
+	SignatureKey          string          `json:"signatureKey"`
+	Database              Database        `json:"database"`
+	RateLimiterMaxRequest float64         `json:"rateLimiterMaxRequest"`
+	RateLimiterTimeSecond int             `json:"rateLimiterTimeSecond"`
+	InternalService       InternalService `json:"internalService"`
+	R2                    CloudflareR2    `json:"r2"`
+	Kafka                 Kafka           `json:"kafka"`
+	Midtrans              Midtrans        `json:"midtrans"`
 }
 
 type Database struct {
@@ -55,6 +44,14 @@ type User struct {
 	SignatureKey string `json:"signatureKey"`
 }
 
+type CloudflareR2 struct {
+	AccountID       string `json:"accountID"`
+	AccessKeyID     string `json:"accessKeyID"`
+	SecretAccessKey string `json:"secretAccessKey"`
+	BucketName      string `json:"bucketName"`
+	PublicURL       string `json:"publicURL"`
+}
+
 type Kafka struct {
 	Brokers     []string `json:"brokers"`
 	TimeoutInMS int      `json:"timeoutInMS"`
@@ -76,5 +73,25 @@ func Init() {
 		if err != nil {
 			panic(err)
 		}
+	}
+
+	applyEnvOverrides()
+}
+
+func applyEnvOverrides() {
+	if val := os.Getenv("R2_ACCOUNT_ID"); val != "" {
+		Config.R2.AccountID = val
+	}
+	if val := os.Getenv("R2_ACCESS_KEY_ID"); val != "" {
+		Config.R2.AccessKeyID = val
+	}
+	if val := os.Getenv("R2_SECRET_ACCESS_KEY"); val != "" {
+		Config.R2.SecretAccessKey = val
+	}
+	if val := os.Getenv("R2_BUCKET_NAME"); val != "" {
+		Config.R2.BucketName = val
+	}
+	if val := os.Getenv("R2_PUBLIC_URL"); val != "" {
+		Config.R2.PublicURL = val
 	}
 }

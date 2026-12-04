@@ -1,6 +1,6 @@
 # Payment Service (`payment-service`)
 
-Layanan backend Go + Gin + GORM untuk manajemen **pembayaran (payment)** yang terintegrasi dengan layanan internal lainnya (seperti `user-service` dan `order-service`).
+Layanan backend Go + Gin + GORM untuk manajemen **pembayaran (payment)** yang terintegrasi dengan layanan internal lainnya (seperti `user-service` dan `order-service`) serta penyimpanan file invoice menggunakan **Cloudflare R2** (S3-compatible API).
 
 ## Struktur Direktori
 
@@ -8,8 +8,9 @@ Layanan backend Go + Gin + GORM untuk manajemen **pembayaran (payment)** yang te
 payment-service
 ├── clients          -> Client untuk memanggil layanan internal (user-service, order-service, payment gateway)
 ├── cmd              -> Entry point server, konfigurasi awal, dan auto-migrate GORM
-├── common           -> Utilitas umum (helper, error handling, response formatter)
-├── config           -> Konfigurasi aplikasi, database, payment gateway, dan environment variable
+├── common           -> Utilitas umum (Cloudflare R2 client, helper, error handling, response formatter)
+│   └── r2           -> Integrasi Cloudflare R2 menggunakan AWS SDK for Go v2
+├── config           -> Konfigurasi aplikasi, database, payment gateway, Cloudflare R2, dan environment variable
 ├── constants        -> Konstanta global (status pembayaran, metode pembayaran, header, dan error mapping)
 ├── controllers      -> HTTP handler Gin untuk manajemen pembayaran dan webhook
 ├── domain

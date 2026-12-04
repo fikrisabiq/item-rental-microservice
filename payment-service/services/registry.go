@@ -2,7 +2,7 @@ package services
 
 import (
 	clients "payment-service/clients/midtrans"
-	"payment-service/common/gcs"
+	"payment-service/common/r2"
 	"payment-service/controllers/kafka"
 	"payment-service/repositories"
 	services "payment-service/services/payment"
@@ -10,7 +10,7 @@ import (
 
 type Registry struct {
 	repository repositories.IRepositoryRegistry
-	gcs        gcs.IGCSClient
+	r2         r2.IR2Client
 	kafka      kafka.IKafkaRegistry
 	midtrans   clients.IMidtransClient
 }
@@ -21,18 +21,18 @@ type IServiceRegistry interface {
 
 func NewServiceRegistry(
 	repository repositories.IRepositoryRegistry,
-	gcs gcs.IGCSClient,
+	r2Client r2.IR2Client,
 	kafka kafka.IKafkaRegistry,
 	midtrans clients.IMidtransClient,
 ) IServiceRegistry {
 	return &Registry{
 		repository: repository,
-		gcs:        gcs,
+		r2:         r2Client,
 		kafka:      kafka,
 		midtrans:   midtrans,
 	}
 }
 
 func (r *Registry) GetPayment() services.IPaymentService {
-	return services.NewPaymentService(r.repository, r.gcs, r.kafka, r.midtrans)
+	return services.NewPaymentService(r.repository, r.r2, r.kafka, r.midtrans)
 }
