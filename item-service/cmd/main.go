@@ -15,6 +15,7 @@ import (
 	"item-service/repositories"
 	"item-service/routes"
 	"item-service/services"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
@@ -66,11 +67,7 @@ var command = &cobra.Command{
 		router.Use(middlewares.HandlePanic())
 		router.Use(corsMiddleware(config.Config.AllowedOrigins))
 
-		lmt := tollbooth.NewLimiter(
-			config.Config.RateLimiterMaxRequest,
-			&limiter.ExpirableOptions{
-				DefaultExpirationTTL: time.Duration(config.Config.RateLimiterTimeSecond) * time.Second,
-			})
+		lmt := buildRateLimiter(config.Config.RateLimiterMaxRequest, config.Config.RateLimiterTimeSecond)
 		router.Use(middlewares.RateLimiter(lmt))
 
 		router.NoRoute(func(c *gin.Context) {
@@ -128,6 +125,25 @@ func Run() {
 	if err := command.Execute(); err != nil {
 		panic(err)
 	}
+}
+
+func buildRateLimiter(maxReq float64, windowSeconds int) *limiter.Limiter {
+	if maxReq <= 0 {
+		maxReq = 1000
+	}
+	if windowSeconds <= 0 {
+		windowSeconds = 60
+	}
+	rps := maxReq / float64(windowSeconds)
+	lmt := tollbooth.NewLimiter(rps, &limiter.ExpirableOptions{
+		DefaultExpirationTTL: time.Duration(windowSeconds) * time.Second,
+	})
+	burst := int(math.Ceil(rps))
+	if burst < 1 {
+		burst = 1
+	}
+	lmt.SetBurst(burst)
+	return lmt
 }
 
 func initR2() r2.IR2Client {

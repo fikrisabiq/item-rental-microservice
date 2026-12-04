@@ -19,6 +19,8 @@ import (
 
 var validate = validator.New()
 
+const maxMultipartBodyBytes int64 = 55 << 20 // 55 MiB (10 x 5 MiB images + multipart overhead)
+
 type ItemController struct {
 	service services.IServiceRegistry
 }
@@ -158,8 +160,24 @@ func (ctrl *ItemController) GetByUUID(c *gin.Context) {
 }
 
 func (ctrl *ItemController) Create(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxMultipartBodyBytes)
+	defer func() {
+		if c.Request.MultipartForm != nil {
+			_ = c.Request.MultipartForm.RemoveAll()
+		}
+	}()
+
 	var request dto.ItemRequest
 	if err := c.ShouldBindWith(&request, binding.FormMultipart); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			response.HttpResponse(response.ParamHTTPResp{
+				Code: http.StatusRequestEntityTooLarge,
+				Err:  errConstant.ErrSizeTooBig,
+				Gin:  c,
+			})
+			return
+		}
 		errMessage := http.StatusText(http.StatusBadRequest)
 		response.HttpResponse(response.ParamHTTPResp{
 			Code:    http.StatusBadRequest,
@@ -206,8 +224,24 @@ func (ctrl *ItemController) Create(c *gin.Context) {
 }
 
 func (ctrl *ItemController) Update(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxMultipartBodyBytes)
+	defer func() {
+		if c.Request.MultipartForm != nil {
+			_ = c.Request.MultipartForm.RemoveAll()
+		}
+	}()
+
 	var request dto.UpdateItemRequest
 	if err := c.ShouldBindWith(&request, binding.FormMultipart); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			response.HttpResponse(response.ParamHTTPResp{
+				Code: http.StatusRequestEntityTooLarge,
+				Err:  errConstant.ErrSizeTooBig,
+				Gin:  c,
+			})
+			return
+		}
 		errMessage := http.StatusText(http.StatusBadRequest)
 		response.HttpResponse(response.ParamHTTPResp{
 			Code:    http.StatusBadRequest,

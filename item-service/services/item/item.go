@@ -13,6 +13,7 @@ import (
 	"item-service/domain/dto"
 	"item-service/domain/models"
 	"item-service/repositories"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"strings"
@@ -285,9 +286,6 @@ func (i *ItemService) Create(ctx context.Context, request *dto.ItemRequest) (*dt
 	}
 
 	status := constants.Available
-	if request.Stock == 0 {
-		status = constants.Rented
-	}
 
 	item, err := i.repository.GetItem().Create(ctx, &models.Item{
 		CategoryID:  category.ID,
@@ -300,7 +298,7 @@ func (i *ItemService) Create(ctx context.Context, request *dto.ItemRequest) (*dt
 		Images:      imageURLs,
 	})
 	if err != nil {
-		i.cleanupUploadedKeys(ctx, uploadedKeys)
+		i.cleanupUploadedKeys(context.WithoutCancel(ctx), uploadedKeys)
 		return nil, err
 	}
 
@@ -346,18 +344,13 @@ func (i *ItemService) Update(
 		}
 	}
 
-	status := item.Status
+	var explicitStatus *constants.ItemStatus
 	if request.Status != "" {
 		parsedStatus, ok := constants.ItemStatusName(strings.TrimSpace(request.Status)).GetStatusInt()
 		if !ok {
 			return nil, errItem.ErrItemInvalidStatus
 		}
-		status = parsedStatus
-	}
-	if status == constants.Available && request.Stock == 0 {
-		status = constants.Rented
-	} else if request.Status == "" && status == constants.Rented && request.Stock > 0 {
-		status = constants.Available
+		explicitStatus = &parsedStatus
 	}
 
 	var (
@@ -381,13 +374,11 @@ func (i *ItemService) Update(
 		Name:        name,
 		Description: description,
 		PricePerDay: request.PricePerDay,
-		Stock:       request.Stock,
-		Status:      status,
 		Images:      imageURLs,
-	})
+	}, request.Stock, explicitStatus)
 	if err != nil {
 		if len(uploadedKeys) > 0 {
-			i.cleanupUploadedKeys(ctx, uploadedKeys)
+			i.cleanupUploadedKeys(context.WithoutCancel(ctx), uploadedKeys)
 		}
 		return nil, err
 	}
@@ -443,10 +434,14 @@ func (i *ItemService) AdjustStock(ctx context.Context, request *dto.AdjustItemSt
 		if err != nil {
 			return errConstant.ErrInvalidUUID
 		}
-		if entry.Quantity <= 0 {
+		if entry.Quantity <= 0 || entry.Quantity > math.MaxInt32 {
 			return errItem.ErrItemInvalidQuantity
 		}
-		quantities[parsed.String()] += entry.Quantity
+		id := parsed.String()
+		if entry.Quantity > math.MaxInt32-quantities[id] {
+			return errItem.ErrItemInvalidQuantity
+		}
+		quantities[id] += entry.Quantity
 	}
 
 	idempotencyKey := strings.TrimSpace(request.IdempotencyKey)

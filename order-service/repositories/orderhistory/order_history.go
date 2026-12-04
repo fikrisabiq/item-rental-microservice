@@ -2,6 +2,7 @@ package repositories
 
 import (
 	"context"
+	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 	errWrap "order-service/common/error"
 	errConstant "order-service/constants/error"
@@ -36,6 +37,7 @@ func (o *OrderHistoryRepository) Create(
 		Create(orderHistory).
 		Error
 	if err != nil {
+		logrus.Errorf("order history create query failed: %v", err)
 		return errWrap.WrapError(errConstant.ErrSQLError)
 	}
 

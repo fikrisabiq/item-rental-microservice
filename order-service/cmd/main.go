@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"order-service/clients"
 	"order-service/common/response"
@@ -118,16 +119,31 @@ func Run() {
 	}
 }
 
+func buildRateLimiter(maxReq float64, windowSeconds int) *limiter.Limiter {
+	if maxReq <= 0 {
+		maxReq = 1000
+	}
+	if windowSeconds <= 0 {
+		windowSeconds = 60
+	}
+	rps := maxReq / float64(windowSeconds)
+	lmt := tollbooth.NewLimiter(rps, &limiter.ExpirableOptions{
+		DefaultExpirationTTL: time.Duration(windowSeconds) * time.Second,
+	})
+	burst := int(math.Ceil(rps))
+	if burst < 1 {
+		burst = 1
+	}
+	lmt.SetBurst(burst)
+	return lmt
+}
+
 func buildHttpServer(controller controllers.IControllerRegistry, client clients.IClientRegistry) *http.Server {
 	router := gin.Default()
 	router.Use(middlewares.HandlePanic())
 	router.Use(corsMiddleware(config.Config.AllowedOrigins))
 
-	lmt := tollbooth.NewLimiter(
-		config.Config.RateLimiterMaxRequest,
-		&limiter.ExpirableOptions{
-			DefaultExpirationTTL: time.Duration(config.Config.RateLimiterTimeSecond) * time.Second,
-		})
+	lmt := buildRateLimiter(config.Config.RateLimiterMaxRequest, config.Config.RateLimiterTimeSecond)
 	router.Use(middlewares.RateLimiter(lmt))
 
 	router.NoRoute(func(c *gin.Context) {
@@ -213,10 +229,29 @@ func serveKafkaConsumer(ctx context.Context, service services.IServiceRegistry) 
 		sarama.NewBalanceStrategyRoundRobin(),
 	}
 
-	consumerGroup, err := sarama.NewConsumerGroup(brokers, groupID, kafkaConsumerConfig)
-	if err != nil {
-		logrus.Errorf("failed to create consumer group: %v", err)
-		return
+	var (
+		consumerGroup sarama.ConsumerGroup
+		err           error
+		retryDelay    = 2 * time.Second
+	)
+	for {
+		consumerGroup, err = sarama.NewConsumerGroup(brokers, groupID, kafkaConsumerConfig)
+		if err == nil {
+			break
+		}
+		logrus.Errorf("failed to create consumer group (retrying in %s): %v", retryDelay, err)
+		select {
+		case <-ctx.Done():
+			logrus.Infof("kafka consumer startup cancelled")
+			return
+		case <-time.After(retryDelay):
+		}
+		if retryDelay < 30*time.Second {
+			retryDelay *= 2
+			if retryDelay > 30*time.Second {
+				retryDelay = 30 * time.Second
+			}
+		}
 	}
 	defer func() {
 		if closeErr := consumerGroup.Close(); closeErr != nil {

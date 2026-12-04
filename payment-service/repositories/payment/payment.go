@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	errWrap "payment-service/common/error"
@@ -81,6 +82,7 @@ func (p *PaymentRepository) FindAllWithPagination(
 		Find(&fields).
 		Error
 	if err != nil {
+		logrus.Errorf("payment pagination query failed: %v", err)
 		return nil, 0, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 
@@ -90,6 +92,7 @@ func (p *PaymentRepository) FindAllWithPagination(
 		Count(&total).
 		Error
 	if err != nil {
+		logrus.Errorf("payment count query failed: %v", err)
 		return nil, 0, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 
@@ -107,6 +110,7 @@ func (p *PaymentRepository) FindByUUID(ctx context.Context, id string) (*models.
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, errWrap.WrapError(errPayment.ErrPaymentNotFound)
 		}
+		logrus.Errorf("payment find by uuid query failed: %v", err)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 	return &payment, nil
@@ -131,6 +135,7 @@ func (p *PaymentRepository) FindByOrderIDWithTx(ctx context.Context, tx *gorm.DB
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, errWrap.WrapError(errPayment.ErrPaymentNotFound)
 		}
+		logrus.Errorf("payment find by order_id query failed: %v", err)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 	return &payment, nil
@@ -152,6 +157,7 @@ func (p *PaymentRepository) FindByOrderIDForUpdate(ctx context.Context, tx *gorm
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, errWrap.WrapError(errPayment.ErrPaymentNotFound)
 		}
+		logrus.Errorf("payment find by order_id for update query failed: %v", err)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 	return &payment, nil
@@ -184,6 +190,7 @@ func (p *PaymentRepository) Create(
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
 			return nil, errPayment.ErrPaymentAlreadyExists
 		}
+		logrus.Errorf("payment create query failed: %v", err)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 	return &payment, nil
@@ -207,6 +214,7 @@ func (p *PaymentRepository) Update(
 
 	result := tx.WithContext(ctx).Model(&models.Payment{}).Where("order_id = ?", orderID).Updates(&payment)
 	if result.Error != nil {
+		logrus.Errorf("payment update query failed for order %s: %v", orderID, result.Error)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 	if result.RowsAffected == 0 {

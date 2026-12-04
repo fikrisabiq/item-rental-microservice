@@ -9,6 +9,7 @@ import (
 	"user-service/domain/models"
 
 	"github.com/google/uuid"
+	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 )
 
@@ -50,6 +51,7 @@ func (r *UserRepository) Register(ctx context.Context, req *dto.RegisterRequest)
 				return nil, errConstant.ErrEmailExist
 			}
 		}
+		logrus.Errorf("user register query failed: %v", err)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 
@@ -57,9 +59,11 @@ func (r *UserRepository) Register(ctx context.Context, req *dto.RegisterRequest)
 }
 
 func (r *UserRepository) Update(ctx context.Context, req *dto.UpdateRequest, uuidString string) (*models.User, error) {
-	if _, err := uuid.Parse(uuidString); err != nil {
-		return nil, errWrap.WrapError(errConstant.ErrInvalidUUID)
+	parsedUUID, err := uuid.Parse(uuidString)
+	if err != nil {
+		return nil, errConstant.ErrInvalidUUID
 	}
+	canonicalUUID := parsedUUID.String()
 
 	updates := map[string]any{
 		"name":         req.Name,
@@ -73,24 +77,25 @@ func (r *UserRepository) Update(ctx context.Context, req *dto.UpdateRequest, uui
 
 	result := r.db.WithContext(ctx).
 		Model(&models.User{}).
-		Where("uuid = ?", uuidString).
+		Where("uuid = ?", canonicalUUID).
 		Updates(updates)
 	if result.Error != nil {
 		if errors.Is(result.Error, gorm.ErrDuplicatedKey) {
-			if existing, findErr := r.FindByUsername(ctx, req.Username); findErr == nil && existing.UUID.String() != uuidString {
+			if existing, findErr := r.FindByUsername(ctx, req.Username); findErr == nil && existing.UUID.String() != canonicalUUID {
 				return nil, errConstant.ErrUsernameExist
 			}
-			if existing, findErr := r.FindByEmail(ctx, req.Email); findErr == nil && existing.UUID.String() != uuidString {
+			if existing, findErr := r.FindByEmail(ctx, req.Email); findErr == nil && existing.UUID.String() != canonicalUUID {
 				return nil, errConstant.ErrEmailExist
 			}
 		}
+		logrus.Errorf("user update query failed for uuid %s: %v", canonicalUUID, result.Error)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 	if result.RowsAffected == 0 {
 		return nil, errConstant.ErrUserNotFound
 	}
 
-	return r.FindByUUID(ctx, uuidString)
+	return r.FindByUUID(ctx, canonicalUUID)
 }
 func (r *UserRepository) FindByUsername(ctx context.Context, username string) (*models.User, error) {
 	var user models.User
@@ -103,6 +108,7 @@ func (r *UserRepository) FindByUsername(ctx context.Context, username string) (*
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, errConstant.ErrUserNotFound
 		}
+		logrus.Errorf("user find by username query failed: %v", err)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 
@@ -119,6 +125,7 @@ func (r *UserRepository) FindByEmail(ctx context.Context, email string) (*models
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, errConstant.ErrUserNotFound
 		}
+		logrus.Errorf("user find by email query failed: %v", err)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 
@@ -135,6 +142,7 @@ func (r *UserRepository) FindByUUID(ctx context.Context, uuid string) (*models.U
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, errConstant.ErrUserNotFound
 		}
+		logrus.Errorf("user find by uuid query failed: %v", err)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 
@@ -148,6 +156,7 @@ func (r *UserRepository) FindRoleByCode(ctx context.Context, code string) (*mode
 		Where("code = ?", code).
 		First(&role).Error
 	if err != nil {
+		logrus.Errorf("role find by code query failed: %v", err)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 

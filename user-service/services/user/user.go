@@ -185,15 +185,17 @@ func (u *UserService) authorizeUserAccess(ctx context.Context, targetUUID string
 }
 
 func (u *UserService) Update(ctx context.Context, req *dto.UpdateRequest, userUUID string) (*dto.UserResponse, error) {
-	if _, err := uuid.Parse(userUUID); err != nil {
+	parsedUUID, err := uuid.Parse(strings.TrimSpace(userUUID))
+	if err != nil {
 		return nil, errConstant.ErrInvalidUUID
 	}
+	canonicalUUID := parsedUUID.String()
 
-	if err := u.authorizeUserAccess(ctx, userUUID); err != nil {
+	if err := u.authorizeUserAccess(ctx, canonicalUUID); err != nil {
 		return nil, err
 	}
 
-	user, err := u.repository.GetUser().FindByUUID(ctx, userUUID)
+	user, err := u.repository.GetUser().FindByUUID(ctx, canonicalUUID)
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +249,7 @@ func (u *UserService) Update(ctx context.Context, req *dto.UpdateRequest, userUU
 		Password:    passwordPtr,
 		Email:       email,
 		PhoneNumber: phoneNumber,
-	}, userUUID)
+	}, canonicalUUID)
 	if err != nil {
 		return nil, err
 	}
@@ -288,15 +290,17 @@ func (u *UserService) GetUserLogin(ctx context.Context) (*dto.UserResponse, erro
 }
 
 func (u *UserService) GetUserByUUID(ctx context.Context, userUUID string) (*dto.UserResponse, error) {
-	if _, err := uuid.Parse(userUUID); err != nil {
+	parsedUUID, err := uuid.Parse(strings.TrimSpace(userUUID))
+	if err != nil {
 		return nil, errConstant.ErrInvalidUUID
 	}
+	canonicalUUID := parsedUUID.String()
 
-	if err := u.authorizeUserAccess(ctx, userUUID); err != nil {
+	if err := u.authorizeUserAccess(ctx, canonicalUUID); err != nil {
 		return nil, err
 	}
 
-	user, err := u.repository.GetUser().FindByUUID(ctx, userUUID)
+	user, err := u.repository.GetUser().FindByUUID(ctx, canonicalUUID)
 	if err != nil {
 		return nil, err
 	}

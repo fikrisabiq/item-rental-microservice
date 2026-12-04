@@ -13,8 +13,8 @@ type ItemRequest struct {
 	Code        string                 `form:"code" validate:"required,max=20"`
 	Name        string                 `form:"name" validate:"required,max=100"`
 	Description string                 `form:"description"`
-	PricePerDay int                    `form:"pricePerDay" validate:"required,min=1"`
-	Stock       int                    `form:"stock" validate:"min=0"`
+	PricePerDay int                    `form:"pricePerDay" validate:"required,min=1,max=2147483647"`
+	Stock       int                    `form:"stock" validate:"min=0,max=2147483647"`
 	Images      []multipart.FileHeader `form:"images" validate:"required,min=1"`
 }
 
@@ -23,8 +23,8 @@ type UpdateItemRequest struct {
 	Code        string                 `form:"code" validate:"required,max=20"`
 	Name        string                 `form:"name" validate:"required,max=100"`
 	Description string                 `form:"description"`
-	PricePerDay int                    `form:"pricePerDay" validate:"required,min=1"`
-	Stock       int                    `form:"stock" validate:"min=0"`
+	PricePerDay int                    `form:"pricePerDay" validate:"required,min=1,max=2147483647"`
+	Stock       *int                   `form:"stock" validate:"omitempty,min=0,max=2147483647"`
 	Status      string                 `form:"status"`
 	Images      []multipart.FileHeader `form:"images"`
 }
@@ -36,7 +36,7 @@ type UpdateItemStatusRequest struct {
 
 type ItemStockAdjustment struct {
 	ItemID   string `json:"itemID" validate:"required,uuid"`
-	Quantity int    `json:"quantity" validate:"required,min=1"`
+	Quantity int    `json:"quantity" validate:"required,min=1,max=2147483647"`
 }
 
 type AdjustItemStockRequest struct {

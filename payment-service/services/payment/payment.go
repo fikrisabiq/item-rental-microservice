@@ -2,7 +2,6 @@ package services
 
 import (
 	"context"
-	cryptorand "crypto/rand"
 	"crypto/sha512"
 	"crypto/subtle"
 	"encoding/hex"
@@ -10,10 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"math/big"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -34,10 +33,11 @@ import (
 )
 
 type PaymentService struct {
-	repository repositories.IRepositoryRegistry
-	r2         r2.IR2Client
-	kafka      kafka.IKafkaRegistry
-	midtrans   clients.IMidtransClient
+	repository   repositories.IRepositoryRegistry
+	r2           r2.IR2Client
+	kafka        kafka.IKafkaRegistry
+	midtrans     clients.IMidtransClient
+	invoiceLocks sync.Map
 }
 
 type IPaymentService interface {
@@ -246,13 +246,32 @@ func (p *PaymentService) Create(ctx context.Context, req *dto.PaymentRequest) (*
 		return nil, errPayment.ErrExpireAtInvalid
 	}
 
-	var itemsTotal float64
+	var (
+		itemsTotal      float64
+		roundedGrossAmt int64
+	)
 	for _, item := range req.ItemDetails {
+		if item.Quantity <= 0 || item.Quantity > math.MaxInt32 {
+			return nil, errPayment.ErrAmountMismatch
+		}
+		unitPrice := int64(math.Round(item.Amount))
+		if unitPrice <= 0 {
+			return nil, errPayment.ErrAmountMismatch
+		}
 		itemsTotal += item.Amount * float64(item.Quantity)
+		roundedGrossAmt += unitPrice * int64(item.Quantity)
 	}
-	if math.Abs(itemsTotal-req.Amount) > 0.01 {
+	if math.Abs(itemsTotal-req.Amount) > 0.01 || math.Abs(float64(roundedGrossAmt)-req.Amount) > 0.01 {
 		return nil, errPayment.ErrAmountMismatch
 	}
+	canonicalAmount := float64(roundedGrossAmt)
+
+	currentUser, ok := ctx.Value(constants.User).(*userClients.UserData)
+	if !ok || currentUser == nil || currentUser.UUID == uuid.Nil {
+		return nil, errConstant.ErrUnauthorized
+	}
+	uid := currentUser.UUID
+	userID := &uid
 
 	existing, err := p.repository.GetPayment().FindByOrderID(ctx, orderID)
 	if err != nil && !errors.Is(err, errPayment.ErrPaymentNotFound) {
@@ -264,6 +283,7 @@ func (p *PaymentService) Create(ctx context.Context, req *dto.PaymentRequest) (*
 
 	reqCopy := *req
 	reqCopy.OrderID = orderID
+	reqCopy.Amount = canonicalAmount
 	midtransData, err := p.midtrans.CreatePaymentLink(&reqCopy)
 	if err != nil {
 		return nil, err
@@ -275,17 +295,11 @@ func (p *PaymentService) Create(ctx context.Context, req *dto.PaymentRequest) (*
 		response *dto.PaymentResponse
 	)
 
-	var userID *uuid.UUID
-	if currentUser, ok := ctx.Value(constants.User).(*userClients.UserData); ok && currentUser != nil && currentUser.UUID != uuid.Nil {
-		uid := currentUser.UUID
-		userID = &uid
-	}
-
 	err = p.repository.GetTx().Transaction(func(tx *gorm.DB) error {
 		paymentRequest := &dto.PaymentRequest{
 			OrderID:     orderID,
 			UserID:      userID,
-			Amount:      req.Amount,
+			Amount:      canonicalAmount,
 			Description: req.Description,
 			ExpiredAt:   req.ExpiredAt,
 			PaymentLink: midtransData.RedirectURL,
@@ -369,23 +383,13 @@ func (p *PaymentService) generatePDF(req *dto.InvoiceRequest) ([]byte, error) {
 	return pdf, nil
 }
 
-func (p *PaymentService) uploadToR2(ctx context.Context, invoiceNumber string, pdf []byte) (string, string, error) {
-	invoiceNumberReplace := strings.ToLower(strings.ReplaceAll(invoiceNumber, "/", "-"))
-	filename := fmt.Sprintf("%s.pdf", invoiceNumberReplace)
-	url, err := p.r2.UploadFile(ctx, filename, pdf)
+func (p *PaymentService) uploadToR2(ctx context.Context, objectKey string, pdf []byte) (string, string, error) {
+	url, err := p.r2.UploadFile(ctx, objectKey, pdf)
 	if err != nil {
 		return "", "", err
 	}
 
-	return url, filename, nil
-}
-
-func (p *PaymentService) randomNumber() int {
-	n, err := cryptorand.Int(cryptorand.Reader, big.NewInt(900000))
-	if err != nil {
-		return int(time.Now().UnixNano()%900000) + 100000
-	}
-	return int(n.Int64()) + 100000
+	return url, objectKey, nil
 }
 
 func (p *PaymentService) mapTransactionStatusToEvent(status constants.PaymentStatusString) string {
@@ -442,7 +446,7 @@ func (p *PaymentService) produceToKafka(
 	if err != nil {
 		return err
 	}
-	err = p.kafka.GetKafkaProducer().ProduceMessage(topic, kafkaMessageJSON)
+	err = p.kafka.GetKafkaProducer().ProduceMessageWithKey(topic, payment.OrderID.String(), kafkaMessageJSON)
 	if err != nil {
 		return err
 	}
@@ -545,6 +549,9 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 			return errPayment.ErrAmountMismatch
 		}
 
+		alreadyHasInvoice := existingPayment.InvoiceLink != nil && *existingPayment.InvoiceLink != ""
+		statusChanged := existingPayment.Status == nil || *existingPayment.Status != status
+
 		if existingPayment.Status != nil {
 			currentStatus := *existingPayment.Status
 			if currentStatus == constants.Settlement && status != constants.Settlement {
@@ -555,9 +562,25 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 				skipKafka = true
 				return nil
 			}
+			if currentStatus == constants.Expire && status == constants.Settlement {
+				logrus.Warnf("late settlement received for expired payment order %s", orderIDStr)
+			}
+			// Idempotent skip for duplicate same-status webhooks.
+			if !statusChanged {
+				skipKafka = true
+				if status == constants.Settlement && !alreadyHasInvoice {
+					paymentAfterUpdate = existingPayment
+					if existingPayment.PaidAt != nil {
+						paidAt = existingPayment.PaidAt
+					} else {
+						settledAt := parseSettlementTime(effectiveSettlementTime)
+						paidAt = &settledAt
+					}
+					needInvoice = true
+				}
+				return nil
+			}
 		}
-
-		statusChanged := existingPayment.Status == nil || *existingPayment.Status != status
 
 		if status == constants.Settlement {
 			if existingPayment.PaidAt != nil {
@@ -625,7 +648,7 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 			}
 		}
 
-		alreadyHasInvoice := paymentAfterUpdate.InvoiceLink != nil && *paymentAfterUpdate.InvoiceLink != ""
+		alreadyHasInvoice = paymentAfterUpdate.InvoiceLink != nil && *paymentAfterUpdate.InvoiceLink != ""
 		needInvoice = status == constants.Settlement && !alreadyHasInvoice
 		return nil
 	})
@@ -633,12 +656,21 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 		return err
 	}
 
-	if skipKafka {
-		return nil
+	if needInvoice && paidAt != nil {
+		if invErr := p.generateAndStoreInvoice(ctx, orderIDStr, effectivePaymentType, paymentAfterUpdate, paidAt); invErr != nil {
+			logrus.Errorf("invoice generation failed for order %s: %v", orderIDStr, invErr)
+			// Publish status event even if invoice generation transiently failed; subsequent retries can regenerate invoice.
+			if !skipKafka {
+				if kafkaErr := p.produceToKafka(normalizedStatusStr, paymentAfterUpdate, paidAt); kafkaErr != nil {
+					return kafkaErr
+				}
+			}
+			return invErr
+		}
 	}
 
-	if needInvoice && paidAt != nil {
-		p.generateAndStoreInvoice(ctx, orderIDStr, effectivePaymentType, paymentAfterUpdate, paidAt)
+	if skipKafka {
+		return nil
 	}
 
 	err = p.produceToKafka(normalizedStatusStr, paymentAfterUpdate, paidAt)
@@ -649,17 +681,37 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 	return nil
 }
 
+func (p *PaymentService) orderInvoiceLock(orderID string) *sync.Mutex {
+	val, _ := p.invoiceLocks.LoadOrStore(orderID, &sync.Mutex{})
+	return val.(*sync.Mutex)
+}
+
 func (p *PaymentService) generateAndStoreInvoice(
 	ctx context.Context,
 	orderIDStr string,
 	paymentType string,
 	payment *models.Payment,
 	paidAt *time.Time,
-) {
+) error {
+	mu := p.orderInvoiceLock(orderIDStr)
+	mu.Lock()
+	defer mu.Unlock()
+
+	latest, err := p.repository.GetPayment().FindByOrderID(ctx, orderIDStr)
+	if err == nil && latest != nil && latest.InvoiceLink != nil && *latest.InvoiceLink != "" {
+		payment.InvoiceLink = latest.InvoiceLink
+		return nil
+	}
+
 	paidDay := paidAt.Format("02")
 	paidMonth := p.convertToIndonesianMonth(paidAt.Format("January"))
 	paidYear := paidAt.Format("2006")
-	invoiceNumber := fmt.Sprintf("INV/%s/ORD/%d", paidAt.Format(time.DateOnly), p.randomNumber())
+	shortOrder := strings.ToUpper(strings.ReplaceAll(orderIDStr, "-", ""))
+	if len(shortOrder) > 8 {
+		shortOrder = shortOrder[:8]
+	}
+	invoiceNumber := fmt.Sprintf("INV/%s/ORD/%s", paidAt.Format(time.DateOnly), shortOrder)
+	objectKey := fmt.Sprintf("inv-%s-%s.pdf", paidAt.Format(time.DateOnly), orderIDStr)
 	total := util.RupiahFormat(&payment.Amount)
 
 	bankName := ""
@@ -698,27 +750,27 @@ func (p *PaymentService) generateAndStoreInvoice(
 
 	pdf, err := p.generatePDF(invoiceRequest)
 	if err != nil {
-		logrus.Errorf("failed to generate invoice PDF for order %s: %v", orderIDStr, err)
-		return
+		return fmt.Errorf("generate invoice PDF: %w", err)
 	}
 
-	invoiceLink, uploadedKey, err := p.uploadToR2(ctx, invoiceNumber, pdf)
+	invoiceLink, uploadedKey, err := p.uploadToR2(ctx, objectKey, pdf)
 	if err != nil {
-		logrus.Errorf("failed to upload invoice PDF for order %s: %v", orderIDStr, err)
-		return
+		return fmt.Errorf("upload invoice PDF: %w", err)
 	}
 
 	if _, err := p.repository.GetPayment().Update(ctx, p.repository.GetTx(), orderIDStr, &dto.UpdatePaymentRequest{
 		InvoiceLink: &invoiceLink,
 	}); err != nil {
-		logrus.Errorf("failed to persist invoice link for order %s: %v", orderIDStr, err)
 		if uploadedKey != "" {
-			if delErr := p.r2.DeleteFile(ctx, uploadedKey); delErr != nil {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			if delErr := p.r2.DeleteFile(cleanupCtx, uploadedKey); delErr != nil {
 				logrus.Errorf("failed to cleanup uploaded invoice %s: %v", uploadedKey, delErr)
 			}
 		}
-		return
+		return fmt.Errorf("persist invoice link: %w", err)
 	}
 
 	payment.InvoiceLink = &invoiceLink
+	return nil
 }

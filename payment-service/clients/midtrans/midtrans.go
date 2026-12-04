@@ -64,7 +64,13 @@ func (c *MidtransClient) CreatePaymentLink(request *dto.PaymentRequest) (*Midtra
 	var grossAmt int64
 	items := make([]midtrans.ItemDetails, 0, len(request.ItemDetails))
 	for _, item := range request.ItemDetails {
+		if item.Quantity <= 0 || item.Quantity > math.MaxInt32 {
+			return nil, errors.New("invalid item quantity")
+		}
 		unitPrice := int64(math.Round(item.Amount))
+		if unitPrice <= 0 {
+			return nil, errors.New("invalid item amount after rounding")
+		}
 		grossAmt += unitPrice * int64(item.Quantity)
 		items = append(items, midtrans.ItemDetails{
 			ID:    item.ID,

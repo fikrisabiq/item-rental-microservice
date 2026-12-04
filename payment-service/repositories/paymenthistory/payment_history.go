@@ -2,6 +2,7 @@ package repositories
 
 import (
 	"context"
+	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 	errWrap "payment-service/common/error"
 	errConstant "payment-service/constants/error"
@@ -36,6 +37,7 @@ func (p *PaymentHistoryRepository) Create(
 		Create(&paymentHistory).
 		Error
 	if err != nil {
+		logrus.Errorf("payment history create query failed: %v", err)
 		return errWrap.WrapError(errConstant.ErrSQLError)
 	}
 	return nil

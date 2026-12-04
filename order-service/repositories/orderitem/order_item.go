@@ -6,6 +6,7 @@ import (
 	errConstant "order-service/constants/error"
 	"order-service/domain/models"
 
+	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 )
 
@@ -46,6 +47,7 @@ func (o *OrderItemRepository) FindByOrderIDWithTx(
 		Find(&orderItems).
 		Error
 	if err != nil {
+		logrus.Errorf("order items find by order_id query failed: %v", err)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 	return orderItems, nil
@@ -57,6 +59,7 @@ func (o *OrderItemRepository) Create(ctx context.Context, tx *gorm.DB, request [
 		Create(&request).
 		Error
 	if err != nil {
+		logrus.Errorf("order items create query failed: %v", err)
 		return errWrap.WrapError(errConstant.ErrSQLError)
 	}
 

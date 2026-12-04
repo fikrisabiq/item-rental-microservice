@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 )
 
@@ -81,10 +82,12 @@ func (c *CategoryRepository) FindAllWithPagination(
 	}
 
 	if err := query.Count(&total).Error; err != nil {
+		logrus.Errorf("category count query failed: %v", err)
 		return nil, 0, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 
 	if err := query.Limit(limit).Offset(offset).Order(sort).Find(&categories).Error; err != nil {
+		logrus.Errorf("category pagination query failed: %v", err)
 		return nil, 0, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 
@@ -99,6 +102,7 @@ func (c *CategoryRepository) FindAllWithoutPagination(ctx context.Context) ([]mo
 		Find(&categories).
 		Error
 	if err != nil {
+		logrus.Errorf("category list query failed: %v", err)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 	return categories, nil
@@ -115,6 +119,7 @@ func (c *CategoryRepository) FindByUUID(ctx context.Context, categoryUUID string
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, errWrap.WrapError(errCategory.ErrCategoryNotFound)
 		}
+		logrus.Errorf("category find by uuid query failed: %v", err)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 	return &category, nil
@@ -131,6 +136,7 @@ func (c *CategoryRepository) FindByCode(ctx context.Context, code string) (*mode
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
 		}
+		logrus.Errorf("category find by code query failed: %v", err)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 	return &category, nil
@@ -145,6 +151,7 @@ func (c *CategoryRepository) HasItems(ctx context.Context, categoryID uint) (boo
 		Count(&count).
 		Error
 	if err != nil {
+		logrus.Errorf("category has items query failed: %v", err)
 		return false, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 	return count > 0, nil
@@ -162,6 +169,7 @@ func (c *CategoryRepository) Create(ctx context.Context, req *models.Category) (
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
 			return nil, errCategory.ErrCategoryCodeExists
 		}
+		logrus.Errorf("category create query failed: %v", err)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 	return &category, nil
@@ -179,6 +187,7 @@ func (c *CategoryRepository) Update(ctx context.Context, categoryUUID string, re
 		if errors.Is(result.Error, gorm.ErrDuplicatedKey) {
 			return nil, errCategory.ErrCategoryCodeExists
 		}
+		logrus.Errorf("category update query failed: %v", result.Error)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 	if result.RowsAffected == 0 {
@@ -191,6 +200,7 @@ func (c *CategoryRepository) Update(ctx context.Context, categoryUUID string, re
 func (c *CategoryRepository) Delete(ctx context.Context, categoryUUID string) error {
 	result := c.db.WithContext(ctx).Where("uuid = ?", categoryUUID).Delete(&models.Category{})
 	if result.Error != nil {
+		logrus.Errorf("category delete query failed: %v", result.Error)
 		return errWrap.WrapError(errConstant.ErrSQLError)
 	}
 	if result.RowsAffected == 0 {

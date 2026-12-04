@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/google/uuid"
+	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	errWrap "order-service/common/error"
@@ -92,6 +93,7 @@ func (o *OrderRepository) FindAllWithPagination(
 		Find(&orders).
 		Error
 	if err != nil {
+		logrus.Errorf("order pagination query failed: %v", err)
 		return nil, 0, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 
@@ -101,6 +103,7 @@ func (o *OrderRepository) FindAllWithPagination(
 	}
 	err = countQuery.Count(&total).Error
 	if err != nil {
+		logrus.Errorf("order count query failed: %v", err)
 		return nil, 0, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 
@@ -126,6 +129,7 @@ func (o *OrderRepository) FindByUUIDWithTx(ctx context.Context, tx *gorm.DB, id 
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, errWrap.WrapError(errOrder.ErrOrderNotFound)
 		}
+		logrus.Errorf("order find by uuid query failed: %v", err)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 
@@ -148,6 +152,7 @@ func (o *OrderRepository) FindByUUIDForUpdate(ctx context.Context, tx *gorm.DB, 
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, errWrap.WrapError(errOrder.ErrOrderNotFound)
 		}
+		logrus.Errorf("order find by uuid for update query failed: %v", err)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 
@@ -163,6 +168,7 @@ func (o *OrderRepository) FindByUserID(ctx context.Context, userID string) ([]mo
 		Find(&orders).
 		Error
 	if err != nil {
+		logrus.Errorf("order find by user_id query failed: %v", err)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 
@@ -177,6 +183,7 @@ func (o *OrderRepository) incrementCode(ctx context.Context, tx *gorm.DB) (*stri
 		db = o.db
 	}
 	if err := db.WithContext(ctx).Exec("SELECT pg_advisory_xact_lock(?)", orderCodeAdvisoryLockKey).Error; err != nil {
+		logrus.Errorf("order advisory lock query failed: %v", err)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 
@@ -187,6 +194,7 @@ func (o *OrderRepository) incrementCode(ctx context.Context, tx *gorm.DB) (*stri
 	)
 	err := db.WithContext(ctx).Order("id desc").First(&order).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		logrus.Errorf("order latest code query failed: %v", err)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 
@@ -234,6 +242,7 @@ func (o *OrderRepository) Create(
 		Create(order).
 		Error
 	if err != nil {
+		logrus.Errorf("order create query failed: %v", err)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 	return order, nil
@@ -251,6 +260,7 @@ func (o *OrderRepository) Update(
 		Where("uuid = ?", orderUUID).
 		Updates(request)
 	if result.Error != nil {
+		logrus.Errorf("order update query failed for uuid %s: %v", orderUUID, result.Error)
 		return errWrap.WrapError(errConstant.ErrSQLError)
 	}
 	if result.RowsAffected == 0 {
@@ -275,6 +285,7 @@ func (o *OrderRepository) UpdateFields(
 		Where("uuid = ?", orderUUID).
 		Updates(fields)
 	if result.Error != nil {
+		logrus.Errorf("order update fields query failed for uuid %s: %v", orderUUID, result.Error)
 		return errWrap.WrapError(errConstant.ErrSQLError)
 	}
 	if result.RowsAffected == 0 {

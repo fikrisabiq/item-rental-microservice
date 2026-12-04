@@ -10,9 +10,11 @@ import (
 	errItem "item-service/constants/error/item"
 	"item-service/domain/dto"
 	"item-service/domain/models"
+	"math"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -27,7 +29,7 @@ type IItemRepository interface {
 	FindByUUID(context.Context, string) (*models.Item, error)
 	FindByCode(context.Context, string) (*models.Item, error)
 	Create(context.Context, *models.Item) (*models.Item, error)
-	Update(context.Context, string, *models.Item) (*models.Item, error)
+	Update(context.Context, string, *models.Item, *int, *constants.ItemStatus) (*models.Item, error)
 	UpdateStatusBatch(context.Context, constants.ItemStatus, []string) error
 	AdjustStockBatch(context.Context, string, string, map[string]int) error
 	Delete(context.Context, string) error
@@ -91,6 +93,7 @@ func (i *ItemRepository) FindAllWithPagination(
 	}
 
 	if err := query.Count(&total).Error; err != nil {
+		logrus.Errorf("item count query failed: %v", err)
 		return nil, 0, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 
@@ -102,6 +105,7 @@ func (i *ItemRepository) FindAllWithPagination(
 		Find(&items).
 		Error
 	if err != nil {
+		logrus.Errorf("item pagination query failed: %v", err)
 		return nil, 0, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 
@@ -117,6 +121,7 @@ func (i *ItemRepository) FindAllWithoutPagination(ctx context.Context, categoryI
 
 	err := query.Order("created_at desc").Find(&items).Error
 	if err != nil {
+		logrus.Errorf("item list query failed: %v", err)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 	return items, nil
@@ -134,6 +139,7 @@ func (i *ItemRepository) FindByUUID(ctx context.Context, itemUUID string) (*mode
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, errWrap.WrapError(errItem.ErrItemNotFound)
 		}
+		logrus.Errorf("item find by uuid query failed: %v", err)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 	return &item, nil
@@ -150,6 +156,7 @@ func (i *ItemRepository) FindByCode(ctx context.Context, code string) (*models.I
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
 		}
+		logrus.Errorf("item find by code query failed: %v", err)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 	return &item, nil
@@ -177,33 +184,71 @@ func (i *ItemRepository) Create(ctx context.Context, req *models.Item) (*models.
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
 			return nil, errItem.ErrItemCodeExists
 		}
+		logrus.Errorf("item create query failed: %v", err)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 
 	return i.FindByUUID(ctx, item.UUID.String())
 }
 
-func (i *ItemRepository) Update(ctx context.Context, itemUUID string, req *models.Item) (*models.Item, error) {
-	updates := map[string]any{
-		"category_id":   req.CategoryID,
-		"code":          req.Code,
-		"name":          req.Name,
-		"description":   req.Description,
-		"price_per_day": req.PricePerDay,
-		"stock":         req.Stock,
-		"status":        req.Status,
-		"images":        req.Images,
-	}
-
-	result := i.db.WithContext(ctx).Model(&models.Item{}).Where("uuid = ?", itemUUID).Updates(updates)
-	if result.Error != nil {
-		if errors.Is(result.Error, gorm.ErrDuplicatedKey) {
-			return nil, errItem.ErrItemCodeExists
+func (i *ItemRepository) Update(
+	ctx context.Context,
+	itemUUID string,
+	req *models.Item,
+	stock *int,
+	explicitStatus *constants.ItemStatus,
+) (*models.Item, error) {
+	err := i.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var existing models.Item
+		if txErr := tx.
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("uuid = ?", itemUUID).
+			First(&existing).Error; txErr != nil {
+			if errors.Is(txErr, gorm.ErrRecordNotFound) {
+				return errWrap.WrapError(errItem.ErrItemNotFound)
+			}
+			logrus.Errorf("item lock for update failed for uuid %s: %v", itemUUID, txErr)
+			return errWrap.WrapError(errConstant.ErrSQLError)
 		}
-		return nil, errWrap.WrapError(errConstant.ErrSQLError)
-	}
-	if result.RowsAffected == 0 {
-		return nil, errWrap.WrapError(errItem.ErrItemNotFound)
+
+		effectiveStock := existing.Stock
+		if stock != nil {
+			effectiveStock = *stock
+		}
+
+		effectiveStatus := existing.Status
+		if explicitStatus != nil {
+			effectiveStatus = *explicitStatus
+		}
+		if effectiveStatus == constants.Available && effectiveStock == 0 && stock != nil {
+			effectiveStatus = constants.Rented
+		} else if explicitStatus == nil && effectiveStatus == constants.Rented && effectiveStock > 0 {
+			effectiveStatus = constants.Available
+		}
+
+		updates := map[string]any{
+			"category_id":   req.CategoryID,
+			"code":          req.Code,
+			"name":          req.Name,
+			"description":   req.Description,
+			"price_per_day": req.PricePerDay,
+			"stock":         effectiveStock,
+			"status":        effectiveStatus,
+			"images":        req.Images,
+		}
+
+		result := tx.Model(&models.Item{}).Where("id = ?", existing.ID).Updates(updates)
+		if result.Error != nil {
+			if errors.Is(result.Error, gorm.ErrDuplicatedKey) {
+				return errItem.ErrItemCodeExists
+			}
+			logrus.Errorf("item update query failed for uuid %s: %v", itemUUID, result.Error)
+			return errWrap.WrapError(errConstant.ErrSQLError)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return i.FindByUUID(ctx, itemUUID)
@@ -217,6 +262,7 @@ func (i *ItemRepository) UpdateStatusBatch(
 	return i.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var count int64
 		if err := tx.Model(&models.Item{}).Where("uuid IN ?", itemUUIDs).Count(&count).Error; err != nil {
+			logrus.Errorf("item status batch count query failed: %v", err)
 			return errWrap.WrapError(errConstant.ErrSQLError)
 		}
 		if count != int64(len(itemUUIDs)) {
@@ -224,6 +270,7 @@ func (i *ItemRepository) UpdateStatusBatch(
 		}
 
 		if err := tx.Model(&models.Item{}).Where("uuid IN ?", itemUUIDs).Update("status", status).Error; err != nil {
+			logrus.Errorf("item status batch update query failed: %v", err)
 			return errWrap.WrapError(errConstant.ErrSQLError)
 		}
 		return nil
@@ -251,6 +298,7 @@ func (i *ItemRepository) AdjustStockBatch(
 				Action:         action,
 			})
 			if res.Error != nil {
+				logrus.Errorf("stock adjustment idempotency insert failed: %v", res.Error)
 				return errWrap.WrapError(errConstant.ErrSQLError)
 			}
 			if res.RowsAffected == 0 {
@@ -264,6 +312,7 @@ func (i *ItemRepository) AdjustStockBatch(
 			Where("uuid IN ?", itemUUIDs).
 			Order("id asc").
 			Find(&items).Error; err != nil {
+			logrus.Errorf("item adjust stock lock query failed: %v", err)
 			return errWrap.WrapError(errConstant.ErrSQLError)
 		}
 		if len(items) != len(itemUUIDs) {
@@ -272,6 +321,10 @@ func (i *ItemRepository) AdjustStockBatch(
 
 		for _, item := range items {
 			qty := quantities[item.UUID.String()]
+			if qty <= 0 || qty > math.MaxInt32 {
+				return errWrap.WrapError(errItem.ErrItemInvalidQuantity)
+			}
+
 			newStock := item.Stock
 			newStatus := item.Status
 
@@ -288,6 +341,9 @@ func (i *ItemRepository) AdjustStockBatch(
 					newStatus = constants.Rented
 				}
 			case "restore":
+				if qty > math.MaxInt32-item.Stock {
+					return errWrap.WrapError(errItem.ErrItemInvalidQuantity)
+				}
 				newStock = item.Stock + qty
 				if item.Status == constants.Rented && newStock > 0 {
 					newStatus = constants.Available
@@ -302,6 +358,7 @@ func (i *ItemRepository) AdjustStockBatch(
 					"stock":  newStock,
 					"status": newStatus,
 				}).Error; err != nil {
+				logrus.Errorf("item adjust stock update failed for id %d: %v", item.ID, err)
 				return errWrap.WrapError(errConstant.ErrSQLError)
 			}
 		}
@@ -313,6 +370,7 @@ func (i *ItemRepository) AdjustStockBatch(
 func (i *ItemRepository) Delete(ctx context.Context, itemUUID string) error {
 	result := i.db.WithContext(ctx).Where("uuid = ?", itemUUID).Delete(&models.Item{})
 	if result.Error != nil {
+		logrus.Errorf("item delete query failed for uuid %s: %v", itemUUID, result.Error)
 		return errWrap.WrapError(errConstant.ErrSQLError)
 	}
 	if result.RowsAffected == 0 {

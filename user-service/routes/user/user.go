@@ -1,9 +1,12 @@
 package routes
 
 import (
+	"time"
 	"user-service/controllers"
 	"user-service/middlewares"
 
+	"github.com/didip/tollbooth"
+	"github.com/didip/tollbooth/limiter"
 	"github.com/gin-gonic/gin"
 )
 
@@ -21,10 +24,15 @@ func NewUserRoute(controller controllers.IControllerRegistry, group *gin.RouterG
 }
 
 func (u *UserRoute) Run() {
+	authLimiter := tollbooth.NewLimiter(10.0/60.0, &limiter.ExpirableOptions{
+		DefaultExpirationTTL: time.Minute,
+	})
+	authLimiter.SetBurst(5)
+
 	group := u.group.Group("/auth")
 	group.GET("/user", middlewares.Authentication(), u.controller.GetUserController().GetUserLogin)
 	group.GET("/:uuid", middlewares.Authentication(), u.controller.GetUserController().GetUserByUUID)
-	group.POST("/login", u.controller.GetUserController().Login)
-	group.POST("/register", u.controller.GetUserController().Register)
+	group.POST("/login", middlewares.RateLimiter(authLimiter), u.controller.GetUserController().Login)
+	group.POST("/register", middlewares.RateLimiter(authLimiter), u.controller.GetUserController().Register)
 	group.PUT("/:uuid", middlewares.Authentication(), u.controller.GetUserController().Update)
 }

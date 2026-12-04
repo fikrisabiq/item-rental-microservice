@@ -2,6 +2,7 @@ name: item-rental-app
 services:
   item-service:
     container_name: item-service
+    image: ${DOCKER_IMAGE:-item-service:latest}
     build: .
     ports:
       - "8002:8002"
