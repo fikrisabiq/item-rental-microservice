@@ -11,6 +11,7 @@ var (
 	ErrInvalidUploadFile   = errors.New("invalid upload file")
 	ErrSizeTooBig          = errors.New("size too big")
 	ErrForbidden           = errors.New("forbidden")
+	ErrInvalidUUID         = errors.New("invalid uuid format")
 )
 
 var GeneralErrors = []error{
@@ -19,5 +20,8 @@ var GeneralErrors = []error{
 	ErrTooManyRequests,
 	ErrUnauthorized,
 	ErrInvalidToken,
+	ErrInvalidUploadFile,
+	ErrSizeTooBig,
 	ErrForbidden,
+	ErrInvalidUUID,
 }

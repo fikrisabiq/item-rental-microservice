@@ -3,19 +3,21 @@ package middlewares
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
+	"net/http"
+	"strings"
+
 	"github.com/didip/tollbooth"
 	"github.com/didip/tollbooth/limiter"
 	"github.com/gin-gonic/gin"
 	"github.com/sirupsen/logrus"
-	"net/http"
 	"payment-service/clients"
 	"payment-service/common/response"
 	"payment-service/config"
 	"payment-service/constants"
 	errConstant "payment-service/constants/error"
-	"strings"
 )
 
 func HandlePanic() gin.HandlerFunc {
@@ -43,15 +45,16 @@ func RateLimiter(lmt *limiter.Limiter) gin.HandlerFunc {
 				Message: errConstant.ErrTooManyRequests.Error(),
 			})
 			c.Abort()
+			return
 		}
 		c.Next()
 	}
 }
 
 func extractBearerToken(token string) string {
-	arrayToken := strings.Split(token, " ")
-	if len(arrayToken) == 2 {
-		return arrayToken[1]
+	parts := strings.SplitN(strings.TrimSpace(token), " ", 2)
+	if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
+		return strings.TrimSpace(parts[1])
 	}
 	return ""
 }
@@ -64,18 +67,30 @@ func responseUnauthorized(c *gin.Context, message string) {
 	c.Abort()
 }
 
+func responseForbidden(c *gin.Context, message string) {
+	c.JSON(http.StatusForbidden, response.Response{
+		Status:  constants.Error,
+		Message: message,
+	})
+	c.Abort()
+}
+
 func validateAPIKey(c *gin.Context) error {
 	apiKey := c.GetHeader(constants.XApiKey)
 	requestAt := c.GetHeader(constants.XRequestAt)
 	serviceName := c.GetHeader(constants.XServiceName)
 	signatureKey := config.Config.SignatureKey
 
+	if apiKey == "" || requestAt == "" || serviceName == "" || signatureKey == "" {
+		return errConstant.ErrUnauthorized
+	}
+
 	validateKey := fmt.Sprintf("%s:%s:%s", serviceName, signatureKey, requestAt)
 	hash := sha256.New()
 	hash.Write([]byte(validateKey))
 	resultHash := hex.EncodeToString(hash.Sum(nil))
 
-	if apiKey != resultHash {
+	if subtle.ConstantTimeCompare([]byte(apiKey), []byte(resultHash)) != 1 {
 		return errConstant.ErrUnauthorized
 	}
 	return nil
@@ -83,7 +98,7 @@ func validateAPIKey(c *gin.Context) error {
 
 func contains(roles []string, role string) bool {
 	for _, r := range roles {
-		if r == role {
+		if strings.EqualFold(r, role) {
 			return true
 		}
 	}
@@ -99,7 +114,7 @@ func CheckRole(roles []string, client clients.IClientRegistry) gin.HandlerFunc {
 		}
 
 		if !contains(roles, user.Role) {
-			responseUnauthorized(c, errConstant.ErrUnauthorized.Error())
+			responseForbidden(c, errConstant.ErrForbidden.Error())
 			return
 		}
 		c.Next()
@@ -108,20 +123,23 @@ func CheckRole(roles []string, client clients.IClientRegistry) gin.HandlerFunc {
 
 func Authenticate() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		var err error
 		token := c.GetHeader(constants.Authorization)
 		if token == "" {
 			responseUnauthorized(c, errConstant.ErrUnauthorized.Error())
 			return
 		}
 
-		err = validateAPIKey(c)
-		if err != nil {
+		tokenString := extractBearerToken(token)
+		if tokenString == "" {
+			responseUnauthorized(c, errConstant.ErrUnauthorized.Error())
+			return
+		}
+
+		if err := validateAPIKey(c); err != nil {
 			responseUnauthorized(c, err.Error())
 			return
 		}
 
-		tokenString := extractBearerToken(token)
 		tokenUser := c.Request.WithContext(context.WithValue(c.Request.Context(), constants.Token, tokenString))
 		c.Request = tokenUser
 		c.Next()

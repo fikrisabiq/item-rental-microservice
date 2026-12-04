@@ -8,6 +8,7 @@ import (
 	"payment-service/common/util"
 	config2 "payment-service/config"
 	"payment-service/constants"
+	errConstant "payment-service/constants/error"
 	"time"
 )
 
@@ -24,6 +25,11 @@ func NewUserClient(client config.IClientConfig) IUserClient {
 }
 
 func (u *UserClient) GetUserByToken(ctx context.Context) (*UserData, error) {
+	token, ok := ctx.Value(constants.Token).(string)
+	if !ok || token == "" {
+		return nil, errConstant.ErrUnauthorized
+	}
+
 	unixTime := time.Now().Unix()
 	generateAPIKey := fmt.Sprintf("%s:%s:%d",
 		config2.Config.AppName,
@@ -31,7 +37,6 @@ func (u *UserClient) GetUserByToken(ctx context.Context) (*UserData, error) {
 		unixTime,
 	)
 	apiKey := util.GenerateSHA256(generateAPIKey)
-	token := ctx.Value(constants.Token).(string)
 	bearerToken := fmt.Sprintf("Bearer %s", token)
 
 	var response UserResponse
@@ -45,6 +50,10 @@ func (u *UserClient) GetUserByToken(ctx context.Context) (*UserData, error) {
 	resp, _, errs := request.EndStruct(&response)
 	if len(errs) > 0 {
 		return nil, errs[0]
+	}
+
+	if resp == nil {
+		return nil, fmt.Errorf("user response: empty response")
 	}
 
 	if resp.StatusCode != http.StatusOK {

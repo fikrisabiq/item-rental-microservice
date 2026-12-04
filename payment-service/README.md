@@ -38,4 +38,13 @@ payment-service
 - `GET /api/v1/payment` — Daftar pembayaran dengan pagination & filter
 - `GET /api/v1/payment/:uuid` — Detail pembayaran berdasarkan UUID
 - `POST /api/v1/payment` — Buat transaksi pembayaran baru
-- `POST /api/v1/payment
+- `POST /api/v1/payment/webhook` — Webhook notifikasi status pembayaran dari Midtrans (terverifikasi SHA-512 signature)
+
+## Menjalankan Layanan
+
+1. Salin `config.json.example` menjadi `config.json` dan `.env.example` menjadi `.env`, lalu sesuaikan nilainya (termasuk `midtrans.serverKey`, database, Kafka, dan Cloudflare R2).
+2. Pastikan `wkhtmltopdf` terpasang di mesin lokal (atau jalankan lewat Docker).
+3. Jalankan server:
+   ```bash
+   go run main.go serve
+   ```

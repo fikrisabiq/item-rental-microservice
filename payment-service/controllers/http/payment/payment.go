@@ -1,12 +1,15 @@
 package controllers
 
 import (
-	"fmt"
+	"errors"
+	"net/http"
+
 	"github.com/gin-gonic/gin"
 	"github.com/go-playground/validator/v10"
-	"net/http"
 	errValidation "payment-service/common/error"
 	"payment-service/common/response"
+	errConstant "payment-service/constants/error"
+	errPayment "payment-service/constants/error/payment"
 	"payment-service/domain/dto"
 	"payment-service/services"
 )
@@ -26,14 +29,42 @@ func NewPaymentController(service services.IServiceRegistry) IPaymentController 
 	return &PaymentController{service: service}
 }
 
+func httpStatusForPaymentError(err error) int {
+	switch {
+	case errors.Is(err, errConstant.ErrUnauthorized),
+		errors.Is(err, errPayment.ErrInvalidSignature):
+		return http.StatusUnauthorized
+	case errors.Is(err, errConstant.ErrForbidden):
+		return http.StatusForbidden
+	case errors.Is(err, errPayment.ErrPaymentNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, errConstant.ErrTooManyRequests):
+		return http.StatusTooManyRequests
+	case errors.Is(err, errConstant.ErrInvalidUUID),
+		errors.Is(err, errPayment.ErrExpireAtInvalid),
+		errors.Is(err, errPayment.ErrInvalidPaymentStatus):
+		return http.StatusBadRequest
+	case errors.Is(err, errConstant.ErrSQLError),
+		errors.Is(err, errConstant.ErrInternalServerError):
+		return http.StatusInternalServerError
+	default:
+		if errConstant.ErrMapping(err) {
+			return http.StatusBadRequest
+		}
+		return http.StatusInternalServerError
+	}
+}
+
 func (p *PaymentController) GetAllWithPagination(c *gin.Context) {
 	var param dto.PaymentRequestParam
 	err := c.ShouldBindQuery(&param)
 	if err != nil {
+		errMessage := http.StatusText(http.StatusBadRequest)
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
-			Err:  err,
-			Gin:  c,
+			Code:    http.StatusBadRequest,
+			Err:     err,
+			Message: &errMessage,
+			Gin:     c,
 		})
 		return
 	}
@@ -52,10 +83,10 @@ func (p *PaymentController) GetAllWithPagination(c *gin.Context) {
 		return
 	}
 
-	result, err := p.service.GetPayment().GetAllWithPagination(c, &param)
+	result, err := p.service.GetPayment().GetAllWithPagination(c.Request.Context(), &param)
 	if err != nil {
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
+			Code: httpStatusForPaymentError(err),
 			Err:  err,
 			Gin:  c,
 		})
@@ -71,10 +102,10 @@ func (p *PaymentController) GetAllWithPagination(c *gin.Context) {
 
 func (p *PaymentController) GetByUUID(c *gin.Context) {
 	uuid := c.Param("uuid")
-	result, err := p.service.GetPayment().GetByUUID(c, uuid)
+	result, err := p.service.GetPayment().GetByUUID(c.Request.Context(), uuid)
 	if err != nil {
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
+			Code: httpStatusForPaymentError(err),
 			Err:  err,
 			Gin:  c,
 		})
@@ -92,10 +123,12 @@ func (p *PaymentController) Create(c *gin.Context) {
 	var request dto.PaymentRequest
 	err := c.ShouldBindJSON(&request)
 	if err != nil {
+		errMessage := http.StatusText(http.StatusBadRequest)
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
-			Err:  err,
-			Gin:  c,
+			Code:    http.StatusBadRequest,
+			Err:     err,
+			Message: &errMessage,
+			Gin:     c,
 		})
 		return
 	}
@@ -114,10 +147,10 @@ func (p *PaymentController) Create(c *gin.Context) {
 		return
 	}
 
-	result, err := p.service.GetPayment().Create(c, &request)
+	result, err := p.service.GetPayment().Create(c.Request.Context(), &request)
 	if err != nil {
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
+			Code: httpStatusForPaymentError(err),
 			Err:  err,
 			Gin:  c,
 		})
@@ -135,19 +168,20 @@ func (p *PaymentController) Webhook(c *gin.Context) {
 	var request dto.Webhook
 	err := c.ShouldBindJSON(&request)
 	if err != nil {
-		fmt.Println("error", err)
+		errMessage := http.StatusText(http.StatusBadRequest)
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
-			Err:  err,
-			Gin:  c,
+			Code:    http.StatusBadRequest,
+			Err:     err,
+			Message: &errMessage,
+			Gin:     c,
 		})
 		return
 	}
 
-	err = p.service.GetPayment().Webhook(c, &request)
+	err = p.service.GetPayment().Webhook(c.Request.Context(), &request)
 	if err != nil {
 		response.HttpResponse(response.ParamHTTPResp{
-			Code: http.StatusBadRequest,
+			Code: httpStatusForPaymentError(err),
 			Err:  err,
 			Gin:  c,
 		})

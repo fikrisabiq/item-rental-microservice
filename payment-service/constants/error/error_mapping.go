@@ -6,13 +6,13 @@ import (
 
 func ErrMapping(err error) bool {
 	var (
-		GeneralErrors = GeneralErrors
-		TimeErrors    = errPayment.PaymentErrors
+		generalErrors = GeneralErrors
+		paymentErrors = errPayment.PaymentErrors
 	)
 
-	allErrors := make([]error, 0)
-	allErrors = append(allErrors, GeneralErrors...)
-	allErrors = append(allErrors, TimeErrors...)
+	allErrors := make([]error, 0, len(generalErrors)+len(paymentErrors))
+	allErrors = append(allErrors, generalErrors...)
+	allErrors = append(allErrors, paymentErrors...)
 
 	for _, item := range allErrors {
 		if err.Error() == item.Error() {

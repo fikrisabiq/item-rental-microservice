@@ -12,6 +12,7 @@ type InvoiceData struct {
 }
 
 type InvoicePaymentDetail struct {
+	OrderID       string `json:"orderID"`
 	BankName      string `json:"bankName"`
 	PaymentMethod string `json:"paymentMethod"`
 	VANumber      string `json:"vaNumber"`

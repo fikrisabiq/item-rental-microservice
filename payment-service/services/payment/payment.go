@@ -2,24 +2,31 @@ package services
 
 import (
 	"context"
+	cryptorand "crypto/rand"
+	"crypto/sha512"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"gorm.io/gorm"
-	"math/rand"
+	"math/big"
 	"os"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/sirupsen/logrus"
+	"gorm.io/gorm"
 	clients "payment-service/clients/midtrans"
 	"payment-service/common/r2"
 	"payment-service/common/util"
 	config2 "payment-service/config"
 	"payment-service/constants"
+	errConstant "payment-service/constants/error"
 	errPayment "payment-service/constants/error/payment"
 	"payment-service/controllers/kafka"
 	"payment-service/domain/dto"
 	"payment-service/domain/models"
 	"payment-service/repositories"
-	"strings"
-	"time"
 )
 
 type PaymentService struct {
@@ -50,6 +57,35 @@ func NewPaymentService(
 	}
 }
 
+func statusString(status *constants.PaymentStatus) constants.PaymentStatusString {
+	if status == nil {
+		return ""
+	}
+	return status.GetStatusString()
+}
+
+func (p *PaymentService) verifyMidtransSignature(req *dto.Webhook) error {
+	serverKey := config2.Config.Midtrans.ServerKey
+	if serverKey == "" || req.SignatureKey == "" {
+		return errPayment.ErrInvalidSignature
+	}
+
+	raw := fmt.Sprintf("%s%s%s%s",
+		req.OrderID.String(),
+		req.StatusCode,
+		req.GrossAmount,
+		serverKey,
+	)
+	hash := sha512.Sum512([]byte(raw))
+	expected := hex.EncodeToString(hash[:])
+	provided := strings.ToLower(strings.TrimSpace(req.SignatureKey))
+
+	if subtle.ConstantTimeCompare([]byte(expected), []byte(provided)) != 1 {
+		return errPayment.ErrInvalidSignature
+	}
+	return nil
+}
+
 func (p *PaymentService) GetAllWithPagination(
 	ctx context.Context,
 	param *dto.PaymentRequestParam,
@@ -65,12 +101,14 @@ func (p *PaymentService) GetAllWithPagination(
 			TransactionID: payment.TransactionID,
 			OrderID:       payment.OrderID,
 			Amount:        payment.Amount,
-			Status:        payment.Status.GetStatusString(),
+			Status:        statusString(payment.Status),
 			PaymentLink:   payment.PaymentLink,
 			InvoiceLink:   payment.InvoiceLink,
 			VANumber:      payment.VANumber,
 			Bank:          payment.Bank,
+			Acquirer:      payment.Acquirer,
 			Description:   payment.Description,
+			PaidAt:        payment.PaidAt,
 			ExpiredAt:     payment.ExpiredAt,
 			CreatedAt:     payment.CreatedAt,
 			UpdatedAt:     payment.UpdatedAt,
@@ -88,9 +126,12 @@ func (p *PaymentService) GetAllWithPagination(
 	return &response, nil
 }
 
-func (p *PaymentService) GetByUUID(ctx context.Context, uuid string) (*dto.PaymentResponse, error) {
-	fmt.Println("uuid", uuid)
-	payment, err := p.repository.GetPayment().FindByUUID(ctx, uuid)
+func (p *PaymentService) GetByUUID(ctx context.Context, id string) (*dto.PaymentResponse, error) {
+	if _, err := uuid.Parse(id); err != nil {
+		return nil, errConstant.ErrInvalidUUID
+	}
+
+	payment, err := p.repository.GetPayment().FindByUUID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -99,12 +140,14 @@ func (p *PaymentService) GetByUUID(ctx context.Context, uuid string) (*dto.Payme
 		TransactionID: payment.TransactionID,
 		OrderID:       payment.OrderID,
 		Amount:        payment.Amount,
-		Status:        payment.Status.GetStatusString(),
+		Status:        statusString(payment.Status),
 		PaymentLink:   payment.PaymentLink,
 		InvoiceLink:   payment.InvoiceLink,
 		VANumber:      payment.VANumber,
 		Bank:          payment.Bank,
+		Acquirer:      payment.Acquirer,
 		Description:   payment.Description,
+		PaidAt:        payment.PaidAt,
 		ExpiredAt:     payment.ExpiredAt,
 		CreatedAt:     payment.CreatedAt,
 		UpdatedAt:     payment.UpdatedAt,
@@ -112,29 +155,31 @@ func (p *PaymentService) GetByUUID(ctx context.Context, uuid string) (*dto.Payme
 }
 
 func (p *PaymentService) Create(ctx context.Context, req *dto.PaymentRequest) (*dto.PaymentResponse, error) {
+	if _, err := uuid.Parse(req.OrderID); err != nil {
+		return nil, errConstant.ErrInvalidUUID
+	}
+	if !req.ExpiredAt.After(time.Now()) {
+		return nil, errPayment.ErrExpireAtInvalid
+	}
+
+	midtransData, err := p.midtrans.CreatePaymentLink(req)
+	if err != nil {
+		return nil, err
+	}
+
 	var (
-		txErr, err error
-		payment    *models.Payment
-		response   *dto.PaymentResponse
-		midtrans   *clients.MidtransData
+		txErr    error
+		payment  *models.Payment
+		response *dto.PaymentResponse
 	)
 
 	err = p.repository.GetTx().Transaction(func(tx *gorm.DB) error {
-		if !req.ExpiredAt.After(time.Now()) {
-			return errPayment.ErrExpireAtInvalid
-		}
-
-		midtrans, txErr = p.midtrans.CreatePaymentLink(req)
-		if txErr != nil {
-			return txErr
-		}
-
 		paymentRequest := &dto.PaymentRequest{
 			OrderID:     req.OrderID,
 			Amount:      req.Amount,
 			Description: req.Description,
 			ExpiredAt:   req.ExpiredAt,
-			PaymentLink: midtrans.RedirectURL,
+			PaymentLink: midtransData.RedirectURL,
 		}
 		payment, txErr = p.repository.GetPayment().Create(ctx, tx, paymentRequest)
 		if txErr != nil {
@@ -143,8 +188,11 @@ func (p *PaymentService) Create(ctx context.Context, req *dto.PaymentRequest) (*
 
 		txErr = p.repository.GetPaymentHistory().Create(ctx, tx, &dto.PaymentHistoryRequest{
 			PaymentID: payment.ID,
-			Status:    payment.Status.GetStatusString(),
+			Status:    statusString(payment.Status),
 		})
+		if txErr != nil {
+			return txErr
+		}
 		return nil
 	})
 	if err != nil {
@@ -155,9 +203,12 @@ func (p *PaymentService) Create(ctx context.Context, req *dto.PaymentRequest) (*
 		UUID:        payment.UUID,
 		OrderID:     payment.OrderID,
 		Amount:      payment.Amount,
-		Status:      payment.Status.GetStatusString(),
+		Status:      statusString(payment.Status),
 		PaymentLink: payment.PaymentLink,
 		Description: payment.Description,
+		ExpiredAt:   payment.ExpiredAt,
+		CreatedAt:   payment.CreatedAt,
+		UpdatedAt:   payment.UpdatedAt,
 	}
 	return response, nil
 }
@@ -179,7 +230,7 @@ func (p *PaymentService) convertToIndonesianMonth(englishMonth string) string {
 	}
 	indonesianMonth, ok := monthMap[englishMonth]
 	if !ok {
-		return errors.New("month not found").Error()
+		return englishMonth
 	}
 	return indonesianMonth
 }
@@ -192,7 +243,10 @@ func (p *PaymentService) generatePDF(req *dto.InvoiceRequest) ([]byte, error) {
 	}
 
 	var data map[string]interface{}
-	jsonData, _ := json.Marshal(req)
+	jsonData, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
 	err = json.Unmarshal(jsonData, &data)
 	if err != nil {
 		return nil, err
@@ -206,21 +260,23 @@ func (p *PaymentService) generatePDF(req *dto.InvoiceRequest) ([]byte, error) {
 	return pdf, nil
 }
 
-func (p *PaymentService) uploadToR2(ctx context.Context, invoiceNumber string, pdf []byte) (string, error) {
+func (p *PaymentService) uploadToR2(ctx context.Context, invoiceNumber string, pdf []byte) (string, string, error) {
 	invoiceNumberReplace := strings.ToLower(strings.ReplaceAll(invoiceNumber, "/", "-"))
 	filename := fmt.Sprintf("%s.pdf", invoiceNumberReplace)
 	url, err := p.r2.UploadFile(ctx, filename, pdf)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 
-	return url, nil
+	return url, filename, nil
 }
 
 func (p *PaymentService) randomNumber() int {
-	random := rand.New(rand.NewSource(time.Now().UnixNano()))
-	number := random.Intn(900000) + 100000
-	return number
+	n, err := cryptorand.Int(cryptorand.Reader, big.NewInt(900000))
+	if err != nil {
+		return int(time.Now().UnixNano()%900000) + 100000
+	}
+	return int(n.Int64()) + 100000
 }
 
 func (p *PaymentService) mapTransactionStatusToEvent(status constants.PaymentStatusString) string {
@@ -250,6 +306,11 @@ func (p *PaymentService) produceToKafka(
 		SendingAt: time.Now().Format(time.RFC3339),
 	}
 
+	var expiredAt time.Time
+	if payment.ExpiredAt != nil {
+		expiredAt = *payment.ExpiredAt
+	}
+
 	body := dto.KafkaBody{
 		Type: "JSON",
 		Data: &dto.KafkaData{
@@ -257,7 +318,7 @@ func (p *PaymentService) produceToKafka(
 			PaymentID: payment.UUID,
 			Status:    req.TransactionStatus.String(),
 			PaidAt:    paidAt,
-			ExpiredAt: *payment.ExpiredAt,
+			ExpiredAt: expiredAt,
 		},
 	}
 
@@ -268,8 +329,11 @@ func (p *PaymentService) produceToKafka(
 	}
 
 	topic := config2.Config.Kafka.Topic
-	kafkaMessageJSON, _ := json.Marshal(kafkaMessage)
-	err := p.kafka.GetKafkaProducer().ProduceMessage(topic, kafkaMessageJSON)
+	kafkaMessageJSON, err := json.Marshal(kafkaMessage)
+	if err != nil {
+		return err
+	}
+	err = p.kafka.GetKafkaProducer().ProduceMessage(topic, kafkaMessageJSON)
 	if err != nil {
 		return err
 	}
@@ -277,69 +341,119 @@ func (p *PaymentService) produceToKafka(
 }
 
 func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
+	if req.OrderID == uuid.Nil {
+		return errConstant.ErrInvalidUUID
+	}
+
+	if err := p.verifyMidtransSignature(req); err != nil {
+		return err
+	}
+
+	status, ok := constants.ParsePaymentStatus(req.TransactionStatus)
+	if !ok {
+		return errPayment.ErrInvalidPaymentStatus
+	}
+
 	var (
 		txErr, err         error
 		paymentAfterUpdate *models.Payment
 		paidAt             *time.Time
 		invoiceLink        string
+		uploadedKey        string
 		pdf                []byte
 	)
 
 	err = p.repository.GetTx().Transaction(func(tx *gorm.DB) error {
-		_, txErr = p.repository.GetPayment().FindByOrderID(ctx, req.OrderID.String())
+		existingPayment, txErr := p.repository.GetPayment().FindByOrderIDWithTx(ctx, tx, req.OrderID.String())
 		if txErr != nil {
 			return txErr
 		}
 
 		if req.TransactionStatus == constants.SettlementString {
-			now := time.Now()
-			paidAt = &now
+			if existingPayment.PaidAt != nil {
+				paidAt = existingPayment.PaidAt
+			} else {
+				now := time.Now()
+				paidAt = &now
+			}
 		}
 
-		status := req.TransactionStatus.GetStatusInt()
-		vaNumber := req.VANumbers[0].VaNumber
-		bank := req.VANumbers[0].Bank
+		var transactionID, vaNumber, bank *string
+		if req.TransactionID != "" {
+			txID := req.TransactionID
+			transactionID = &txID
+		}
+		if len(req.VANumbers) > 0 {
+			if req.VANumbers[0].VaNumber != "" {
+				va := req.VANumbers[0].VaNumber
+				vaNumber = &va
+			}
+			if req.VANumbers[0].Bank != "" {
+				b := req.VANumbers[0].Bank
+				bank = &b
+			}
+		}
+
 		_, txErr = p.repository.GetPayment().Update(ctx, tx, req.OrderID.String(), &dto.UpdatePaymentRequest{
-			TransactionID: &req.TransactionID,
+			TransactionID: transactionID,
 			Status:        &status,
 			PaidAt:        paidAt,
-			VANumber:      &vaNumber,
-			Bank:          &bank,
+			VANumber:      vaNumber,
+			Bank:          bank,
 			Acquirer:      req.Acquirer,
 		})
 		if txErr != nil {
 			return txErr
 		}
 
-		paymentAfterUpdate, txErr = p.repository.GetPayment().FindByOrderID(ctx, req.OrderID.String())
+		paymentAfterUpdate, txErr = p.repository.GetPayment().FindByOrderIDWithTx(ctx, tx, req.OrderID.String())
 		if txErr != nil {
 			return txErr
 		}
 
 		txErr = p.repository.GetPaymentHistory().Create(ctx, tx, &dto.PaymentHistoryRequest{
 			PaymentID: paymentAfterUpdate.ID,
-			Status:    paymentAfterUpdate.Status.GetStatusString(),
+			Status:    statusString(paymentAfterUpdate.Status),
 		})
+		if txErr != nil {
+			return txErr
+		}
 
-		if req.TransactionStatus == constants.SettlementString {
+		alreadyHasInvoice := paymentAfterUpdate.InvoiceLink != nil && *paymentAfterUpdate.InvoiceLink != ""
+		if req.TransactionStatus == constants.SettlementString && !alreadyHasInvoice {
 			paidDay := paidAt.Format("02")
 			paidMonth := p.convertToIndonesianMonth(paidAt.Format("January"))
 			paidYear := paidAt.Format("2006")
 			invoiceNumber := fmt.Sprintf("INV/%s/ORD/%d", time.Now().Format(time.DateOnly), p.randomNumber())
 			total := util.RupiahFormat(&paymentAfterUpdate.Amount)
+
+			bankName := ""
+			if paymentAfterUpdate.Bank != nil {
+				bankName = strings.ToUpper(*paymentAfterUpdate.Bank)
+			}
+			vaNumberVal := ""
+			if paymentAfterUpdate.VANumber != nil {
+				vaNumberVal = *paymentAfterUpdate.VANumber
+			}
+			descriptionVal := "Pembayaran Order"
+			if paymentAfterUpdate.Description != nil && *paymentAfterUpdate.Description != "" {
+				descriptionVal = *paymentAfterUpdate.Description
+			}
+
 			invoiceRequest := &dto.InvoiceRequest{
 				InvoiceNumber: invoiceNumber,
 				Data: dto.InvoiceData{
 					PaymentDetail: dto.InvoicePaymentDetail{
+						OrderID:       paymentAfterUpdate.OrderID.String(),
 						PaymentMethod: req.PaymentType,
-						BankName:      strings.ToUpper(*paymentAfterUpdate.Bank),
-						VANumber:      *paymentAfterUpdate.VANumber,
+						BankName:      bankName,
+						VANumber:      vaNumberVal,
 						Date:          fmt.Sprintf("%s %s %s", paidDay, paidMonth, paidYear),
 						IsPaid:        true,
 					},
 					Items: []dto.InvoiceItem{
 						{
-							Description: *paymentAfterUpdate.Description,
+							Description: descriptionVal,
 							Price:       total,
 						},
 					},
@@ -351,7 +465,7 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 				return txErr
 			}
 
-			invoiceLink, txErr = p.uploadToR2(ctx, invoiceNumber, pdf)
+			invoiceLink, uploadedKey, txErr = p.uploadToR2(ctx, invoiceNumber, pdf)
 			if txErr != nil {
 				return txErr
 			}
@@ -360,8 +474,12 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 				InvoiceLink: &invoiceLink,
 			})
 			if txErr != nil {
+				if delErr := p.r2.DeleteFile(ctx, uploadedKey); delErr != nil {
+					logrus.Errorf("failed to cleanup uploaded invoice %s: %v", uploadedKey, delErr)
+				}
 				return txErr
 			}
+			paymentAfterUpdate.InvoiceLink = &invoiceLink
 		}
 		return nil
 	})

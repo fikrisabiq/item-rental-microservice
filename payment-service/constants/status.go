@@ -44,3 +44,8 @@ func (p PaymentStatus) GetStatusString() PaymentStatusString {
 func (p PaymentStatusString) GetStatusInt() PaymentStatus {
 	return mapStatusStringToInt[p]
 }
+
+func ParsePaymentStatus(status PaymentStatusString) (PaymentStatus, bool) {
+	val, ok := mapStatusStringToInt[status]
+	return val, ok
+}

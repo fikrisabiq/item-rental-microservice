@@ -7,9 +7,9 @@ import (
 )
 
 type Payment struct {
-	ID               uint                     `gom:"primaryKey;autoIncrement"`
-	UUID             uuid.UUID                `gorm:"type:uuid;not null"`
-	OrderID          uuid.UUID                `gorm:"type:uuid;not null"`
+	ID               uint                     `gorm:"primaryKey;autoIncrement"`
+	UUID             uuid.UUID                `gorm:"type:uuid;not null;uniqueIndex"`
+	OrderID          uuid.UUID                `gorm:"type:uuid;not null;uniqueIndex"`
 	Amount           float64                  `gorm:"not null"`
 	Status           *constants.PaymentStatus `gorm:"not null"`
 	PaymentLink      string                   `gorm:"type:varchar(255);not null"`
@@ -23,5 +23,5 @@ type Payment struct {
 	ExpiredAt        *time.Time
 	CreatedAt        *time.Time
 	UpdatedAt        *time.Time
-	PaymentHistories []PaymentHistory `gorm:"foreignKey:payment_id;references:id;constraint:OnUpdate:CASCADE,OnDelete:CASCADE;"`
+	PaymentHistories []PaymentHistory `gorm:"foreignKey:PaymentID;references:ID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE;"`
 }

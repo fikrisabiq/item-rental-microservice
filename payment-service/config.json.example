@@ -3,22 +3,25 @@
   "appName": "payment-service",
   "appEnv": "local",
   "signatureKey": "",
+  "allowedOrigins": [
+    "http://localhost:3000"
+  ],
   "database": {
     "host": "localhost",
     "port": 5432,
     "name": "",
     "username": "",
     "password": "",
-    "maxOpenConnection": 10,
-    "maxLifetimeConnection": 10,
-    "maxIdleConnection": 10,
+    "maxOpenConnections": 10,
+    "maxLifeTimeConnection": 10,
+    "maxIdleConnections": 10,
     "maxIdleTime": 10
   },
   "rateLimiterMaxRequest": 1000,
   "rateLimiterTimeSecond": 60,
   "internalService": {
     "user": {
-      "host": "",
+      "host": "http://localhost:8001",
       "signatureKey": ""
     }
   },
@@ -31,9 +34,9 @@
   },
   "kafka": {
     "brokers": ["localhost:9092"],
-    "timeoutInMs": 100,
+    "timeoutInMS": 5000,
     "maxRetry": 3,
-    "topic": ""
+    "topic": "payment-service-callback"
   },
   "midtrans": {
     "serverKey": "",

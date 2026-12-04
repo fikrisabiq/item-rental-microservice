@@ -7,37 +7,37 @@ import (
 )
 
 type PaymentRequest struct {
-	PaymentLink    string          `json:"paymentLink"`
-	OrderID        string          `json:"orderID"`
-	ExpiredAt      time.Time       `json:"expiredAt"`
-	Amount         float64         `json:"amount"`
+	PaymentLink    string          `json:"-"`
+	OrderID        string          `json:"orderID" validate:"required,uuid"`
+	ExpiredAt      time.Time       `json:"expiredAt" validate:"required"`
+	Amount         float64         `json:"amount" validate:"required,gt=0"`
 	Description    *string         `json:"description"`
-	CustomerDetail *CustomerDetail `json:"customerDetail"`
-	ItemDetails    []ItemDetail    `json:"itemDetails"`
+	CustomerDetail *CustomerDetail `json:"customerDetail" validate:"required"`
+	ItemDetails    []ItemDetail    `json:"itemDetails" validate:"required,min=1,dive"`
 }
 
 type CustomerDetail struct {
-	Name  string `json:"name"`
-	Email string `json:"email"`
-	Phone string `json:"phone"`
+	Name  string `json:"name" validate:"required"`
+	Email string `json:"email" validate:"required,email"`
+	Phone string `json:"phone" validate:"required"`
 }
 
 type ItemDetail struct {
-	ID       string  `json:"id"`
-	Amount   float64 `json:"amount"`
-	Name     string  `json:"name"`
-	Quantity int     `json:"quantity"`
+	ID       string  `json:"id" validate:"required"`
+	Amount   float64 `json:"amount" validate:"required,gt=0"`
+	Name     string  `json:"name" validate:"required"`
+	Quantity int     `json:"quantity" validate:"required,gt=0"`
 }
 
 type PaymentRequestParam struct {
-	Page       int     `form:"page" validate:"required"`
-	Limit      int     `form:"limit" validate:"required"`
+	Page       int     `form:"page" validate:"required,min=1"`
+	Limit      int     `form:"limit" validate:"required,min=1,max=100"`
 	SortColumn *string `form:"sortColumn"`
 	SortOrder  *string `form:"sortOrder"`
 }
 
 type UpdatePaymentRequest struct {
-	TransactionID *string                  `json:"transactionId"`
+	TransactionID *string                  `json:"transactionID"`
 	Status        *constants.PaymentStatus `json:"status"`
 	PaidAt        *time.Time               `json:"paidAt"`
 	VANumber      *string                  `json:"vaNumber"`
@@ -53,7 +53,7 @@ type PaymentResponse struct {
 	Status        constants.PaymentStatusString `json:"status"`
 	PaymentLink   string                        `json:"paymentLink"`
 	InvoiceLink   *string                       `json:"invoiceLink,omitempty"`
-	TransactionID *string                       `json:"transactionId,omitempty"`
+	TransactionID *string                       `json:"transactionID,omitempty"`
 	VANumber      *string                       `json:"vaNumber,omitempty"`
 	Bank          *string                       `json:"bank,omitempty"`
 	Acquirer      *string                       `json:"acquirer,omitempty"`

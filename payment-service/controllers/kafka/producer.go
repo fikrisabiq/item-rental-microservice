@@ -1,6 +1,9 @@
 package kafka
 
 import (
+	"errors"
+	"time"
+
 	"github.com/IBM/sarama"
 	"github.com/sirupsen/logrus"
 	configApp "payment-service/config"
@@ -21,20 +24,32 @@ func NewKafkaProducer(brokers []string) IKafka {
 }
 
 func (k *Kafka) ProduceMessage(topic string, data []byte) error {
+	if len(k.brokers) == 0 {
+		return errors.New("kafka brokers are not configured")
+	}
+	if topic == "" {
+		return errors.New("kafka topic is required")
+	}
+
 	config := sarama.NewConfig()
 	config.Producer.Return.Successes = true
 	config.Producer.RequiredAcks = sarama.WaitForAll
 	config.Producer.Retry.Max = configApp.Config.Kafka.MaxRetry
+	if configApp.Config.Kafka.TimeoutInMS > 0 {
+		timeout := time.Duration(configApp.Config.Kafka.TimeoutInMS) * time.Millisecond
+		config.Net.DialTimeout = timeout
+		config.Net.ReadTimeout = timeout
+		config.Net.WriteTimeout = timeout
+	}
+
 	producer, err := sarama.NewSyncProducer(k.brokers, config)
 	if err != nil {
 		logrus.Errorf("Failed to create producer: %v", err)
 		return err
 	}
-	defer func(producer sarama.SyncProducer) {
-		err = producer.Close()
-		if err != nil {
-			logrus.Errorf("Failed to close producer: %v", err)
-			return
+	defer func(p sarama.SyncProducer) {
+		if closeErr := p.Close(); closeErr != nil {
+			logrus.Errorf("Failed to close producer: %v", closeErr)
 		}
 	}(producer)
 

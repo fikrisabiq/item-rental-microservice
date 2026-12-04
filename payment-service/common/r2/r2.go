@@ -58,6 +58,10 @@ func NewR2Client(cfg R2Config) (IR2Client, error) {
 }
 
 func (r *R2Client) UploadFile(ctx context.Context, filename string, data []byte) (string, error) {
+	if r.config.AccountID == "" || r.config.BucketName == "" {
+		return "", fmt.Errorf("cloudflare r2 is not configured")
+	}
+
 	const timeoutInSeconds = 60
 
 	uploadCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutInSeconds)*time.Second)
@@ -88,12 +92,19 @@ func (r *R2Client) UploadFile(ctx context.Context, filename string, data []byte)
 }
 
 func (r *R2Client) DeleteFile(ctx context.Context, key string) error {
+	if r.config.AccountID == "" || r.config.BucketName == "" {
+		return fmt.Errorf("cloudflare r2 is not configured")
+	}
+
 	const timeoutInSeconds = 30
 
 	deleteCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutInSeconds)*time.Second)
 	defer cancel()
 
 	cleanKey := strings.TrimLeft(key, "/")
+	if cleanKey == "" {
+		return nil
+	}
 	_, err := r.client.DeleteObject(deleteCtx, &s3.DeleteObjectInput{
 		Bucket: aws.String(r.config.BucketName),
 		Key:    aws.String(cleanKey),

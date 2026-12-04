@@ -206,14 +206,14 @@
                     <b>{{$item.description}}</b>
                 </td>
                 <td class="text-right">
-                    <p>Rp.{{ $item.price }}</p>
+                    <p>{{ $item.price }}</p>
                 </td>
             </tr>
             {{ end }}
             <tr>
                 <td></td>
                 <td class="border-top"><b>Total</b></td>
-                <td class="text-right border-top"><b>Rp.{{ .data.total }}</b></td>
+                <td class="text-right border-top"><b>{{ .data.total }}</b></td>
             </tr>
             </tbody>
         </table>
@@ -229,11 +229,13 @@
     <!-- DETAILS -->
     <div class="mb-5">
         <b>Detail Pembayaran</b>
-        <p><span class="w-150">No Order</span>: {{ .data.paymentDetail.date }}</p>
+        <p><span class="w-150">No Order</span>: {{ .data.paymentDetail.orderID }}</p>
         <p><span class="w-150">Tanggal</span>: {{ .data.paymentDetail.date }}</p>
         <p><span class="w-150">Metode Pembayaran</span>: {{ .data.paymentDetail.paymentMethod }}</p>
-        {{ if ne .data.paymentDetail.paymentMethod "qris" }}
+        {{ if .data.paymentDetail.bankName }}
         <p><span class="w-150">Bank</span>: {{ .data.paymentDetail.bankName }}</p>
+        {{ end }}
+        {{ if .data.paymentDetail.vaNumber }}
         <p><span class="w-150">Nomor VA</span>: {{ .data.paymentDetail.vaNumber }}</p>
         {{ end }}
         <p><span class="w-150">Status</span>: {{if .data.paymentDetail.isPaid}} <span style="color: #34c234; font-weight: bold;">LUNAS</span> {{else}} <span style="color: rgb(212, 4, 4); font-weight: bold;">BELUM LUNAS</span> {{end}}</p>

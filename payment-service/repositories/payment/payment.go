@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	errWrap "payment-service/common/error"
@@ -14,6 +16,32 @@ import (
 	"payment-service/domain/models"
 )
 
+var allowedPaymentSortColumns = map[string]string{
+	"created_at": "created_at",
+	"updated_at": "updated_at",
+	"amount":     "amount",
+	"status":     "status",
+	"paid_at":    "paid_at",
+	"expired_at": "expired_at",
+}
+
+func buildPaymentSort(sortColumn, sortOrder *string) string {
+	column := "created_at"
+	order := "desc"
+
+	if sortColumn != nil {
+		if col, ok := allowedPaymentSortColumns[strings.ToLower(strings.TrimSpace(*sortColumn))]; ok {
+			column = col
+		}
+	}
+	if sortOrder != nil {
+		if strings.EqualFold(strings.TrimSpace(*sortOrder), "asc") {
+			order = "asc"
+		}
+	}
+	return fmt.Sprintf("%s %s", column, order)
+}
+
 type PaymentRepository struct {
 	db *gorm.DB
 }
@@ -22,6 +50,7 @@ type IPaymentRepository interface {
 	FindAllWithPagination(context.Context, *dto.PaymentRequestParam) ([]models.Payment, int64, error)
 	FindByUUID(context.Context, string) (*models.Payment, error)
 	FindByOrderID(context.Context, string) (*models.Payment, error)
+	FindByOrderIDWithTx(context.Context, *gorm.DB, string) (*models.Payment, error)
 	Create(context.Context, *gorm.DB, *dto.PaymentRequest) (*models.Payment, error)
 	Update(context.Context, *gorm.DB, string, *dto.UpdatePaymentRequest) (*models.Payment, error)
 }
@@ -36,14 +65,9 @@ func (p *PaymentRepository) FindAllWithPagination(
 ) ([]models.Payment, int64, error) {
 	var (
 		fields []models.Payment
-		sort   string
 		total  int64
 	)
-	if param.SortColumn != nil {
-		sort = fmt.Sprintf("%s %s", *param.SortColumn, *param.SortOrder)
-	} else {
-		sort = "created_at desc"
-	}
+	sort := buildPaymentSort(param.SortColumn, param.SortOrder)
 
 	limit := param.Limit
 	offset := (param.Page - 1) * limit
@@ -60,7 +84,7 @@ func (p *PaymentRepository) FindAllWithPagination(
 
 	err = p.db.
 		WithContext(ctx).
-		Model(&fields).
+		Model(&models.Payment{}).
 		Count(&total).
 		Error
 	if err != nil {
@@ -70,11 +94,11 @@ func (p *PaymentRepository) FindAllWithPagination(
 	return fields, total, nil
 }
 
-func (p *PaymentRepository) FindByUUID(ctx context.Context, uuid string) (*models.Payment, error) {
+func (p *PaymentRepository) FindByUUID(ctx context.Context, id string) (*models.Payment, error) {
 	var payment models.Payment
 	err := p.db.
 		WithContext(ctx).
-		Where("uuid = ?", uuid).
+		Where("uuid = ?", id).
 		First(&payment).
 		Error
 	if err != nil {
@@ -87,8 +111,16 @@ func (p *PaymentRepository) FindByUUID(ctx context.Context, uuid string) (*model
 }
 
 func (p *PaymentRepository) FindByOrderID(ctx context.Context, orderID string) (*models.Payment, error) {
+	return p.FindByOrderIDWithTx(ctx, p.db, orderID)
+}
+
+func (p *PaymentRepository) FindByOrderIDWithTx(ctx context.Context, tx *gorm.DB, orderID string) (*models.Payment, error) {
+	db := tx
+	if db == nil {
+		db = p.db
+	}
 	var payment models.Payment
-	err := p.db.
+	err := db.
 		WithContext(ctx).
 		Where("order_id = ?", orderID).
 		First(&payment).
@@ -108,7 +140,11 @@ func (p *PaymentRepository) Create(
 	req *dto.PaymentRequest,
 ) (*models.Payment, error) {
 	status := constants.Initial
-	orderID := uuid.MustParse(req.OrderID)
+	orderID, err := uuid.Parse(req.OrderID)
+	if err != nil {
+		return nil, errWrap.WrapError(errConstant.ErrInvalidUUID)
+	}
+
 	payment := models.Payment{
 		UUID:        uuid.New(),
 		OrderID:     orderID,
@@ -119,7 +155,7 @@ func (p *PaymentRepository) Create(
 		Status:      &status,
 	}
 
-	err := tx.WithContext(ctx).Create(&payment).Error
+	err = tx.WithContext(ctx).Create(&payment).Error
 	if err != nil {
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
@@ -142,9 +178,12 @@ func (p *PaymentRepository) Update(
 		Acquirer:      req.Acquirer,
 	}
 
-	err := tx.WithContext(ctx).Where("order_id = ?", orderID).Updates(&payment).Error
-	if err != nil {
+	result := tx.WithContext(ctx).Where("order_id = ?", orderID).Updates(&payment)
+	if result.Error != nil {
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
+	}
+	if result.RowsAffected == 0 {
+		return nil, errWrap.WrapError(errPayment.ErrPaymentNotFound)
 	}
 	return &payment, nil
 }

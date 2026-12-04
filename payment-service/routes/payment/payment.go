@@ -33,16 +33,27 @@ func NewPaymentRoute(
 func (p *PaymentRoute) Run() {
 	group := p.group.Group("/payment")
 	group.POST("/webhook", p.controller.GetPayment().Webhook)
-	group.Use(middlewares.Authenticate())
-	group.GET("", middlewares.CheckRole([]string{
-		constants.Admin,
-		constants.Customer,
-	}, p.client), p.controller.GetPayment().GetAllWithPagination)
-	group.GET("/:uuid", middlewares.CheckRole([]string{
-		constants.Admin,
-		constants.Customer,
-	}, p.client), p.controller.GetPayment().GetByUUID)
-	group.POST("", middlewares.CheckRole([]string{
-		constants.Customer,
-	}, p.client), p.controller.GetPayment().Create)
+	group.GET("",
+		middlewares.Authenticate(),
+		middlewares.CheckRole([]string{
+			constants.Admin,
+			constants.Customer,
+		}, p.client),
+		p.controller.GetPayment().GetAllWithPagination,
+	)
+	group.GET("/:uuid",
+		middlewares.Authenticate(),
+		middlewares.CheckRole([]string{
+			constants.Admin,
+			constants.Customer,
+		}, p.client),
+		p.controller.GetPayment().GetByUUID,
+	)
+	group.POST("",
+		middlewares.Authenticate(),
+		middlewares.CheckRole([]string{
+			constants.Customer,
+		}, p.client),
+		p.controller.GetPayment().Create,
+	)
 }
