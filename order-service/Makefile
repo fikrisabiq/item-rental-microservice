@@ -4,6 +4,8 @@ WHITE  := $(shell tput -Txterm setaf 7)
 CYAN   := $(shell tput -Txterm setaf 6)
 RESET  := $(shell tput -Txterm sgr0)
 
+SERVICE_NAME ?= order-service
+
 ## Live reload:
 watch-prepare: ## Install the tools required for the watch command
 	curl -sSfL https://raw.githubusercontent.com/air-verse/air/master/install.sh | sh
@@ -13,11 +15,10 @@ watch: ## Run the service with hot reload
 
 ## Build:
 build: ## Build the service
-	go build -o user-service
+	go build -o $(SERVICE_NAME)
 
 ## Docker:
 DOCKER_USER ?=
-SERVICE_NAME ?= order-service
 
 docker-compose: ## Start the service in docker
 	docker compose up -d --build --force-recreate
