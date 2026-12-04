@@ -1,9 +1,15 @@
-name: item-renting-app
+name: item-rental-app
 services:
   order-service:
     container_name: order-service
-    image:
+    build: .
     ports:
       - "8004:8004"
     env_file:
       - .env
+    networks:
+      - local-network
+
+networks:
+  local-network:
+    external: true

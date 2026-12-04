@@ -67,6 +67,14 @@ func responseUnauthorized(c *gin.Context, message string) {
 	c.Abort()
 }
 
+func responseForbidden(c *gin.Context, message string) {
+	c.JSON(http.StatusForbidden, response.Response{
+		Status:  constants.Error,
+		Message: message,
+	})
+	c.Abort()
+}
+
 func validateAPIKey(c *gin.Context) error {
 	apiKey := c.GetHeader(constants.XApiKey)
 	requestAt := c.GetHeader(constants.XRequestAt)
@@ -90,7 +98,7 @@ func validateAPIKey(c *gin.Context) error {
 
 func contains(roles []string, role string) bool {
 	for _, r := range roles {
-		if r == role {
+		if strings.EqualFold(r, role) {
 			return true
 		}
 	}
@@ -106,7 +114,7 @@ func CheckRole(roles []string, client clients.IClientRegistry) gin.HandlerFunc {
 		}
 
 		if !contains(roles, user.Role) {
-			responseUnauthorized(c, errConstant.ErrUnauthorized.Error())
+			responseForbidden(c, errConstant.ErrForbidden.Error())
 			return
 		}
 		userLogin := c.Request.WithContext(context.WithValue(c.Request.Context(), constants.User, user))

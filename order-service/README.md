@@ -52,7 +52,7 @@ Contoh payload `POST /api/v1/order`:
 
 ## Cara Setup
 
-1. Salin `config.json.example` menjadi `config.json` dan sesuaikan konfigurasi PostgreSQL, Kafka, `signatureKey`, serta `internalService` (`user`, `item`, `payment`).
+1. Salin `config.json.example` menjadi `config.json` dan `.env.example` menjadi `.env`, lalu sesuaikan konfigurasi PostgreSQL, Kafka (`brokers`, `topics`, `groupID`), `signatureKey`, `allowedOrigins`, serta `internalService` (`user`, `item`, `payment`).
 2. Jalankan server:
    ```bash
    go mod tidy

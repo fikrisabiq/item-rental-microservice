@@ -51,9 +51,10 @@ type OrderRepository struct {
 }
 
 type IOrderRepository interface {
-	FindAllWithPagination(context.Context, *dto.OrderRequestParam) ([]models.Order, int64, error)
+	FindAllWithPagination(context.Context, *dto.OrderRequestParam, string) ([]models.Order, int64, error)
 	FindByUserID(context.Context, string) ([]models.Order, error)
 	FindByUUID(context.Context, string) (*models.Order, error)
+	FindByUUIDWithTx(context.Context, *gorm.DB, string) (*models.Order, error)
 	Create(context.Context, *gorm.DB, *models.Order) (*models.Order, error)
 	Update(context.Context, *gorm.DB, *models.Order, uuid.UUID) error
 }
@@ -65,6 +66,7 @@ func NewOrderRepository(db *gorm.DB) IOrderRepository {
 func (o *OrderRepository) FindAllWithPagination(
 	ctx context.Context,
 	param *dto.OrderRequestParam,
+	userID string,
 ) ([]models.Order, int64, error) {
 	var (
 		orders []models.Order
@@ -74,22 +76,27 @@ func (o *OrderRepository) FindAllWithPagination(
 
 	limit := param.Limit
 	offset := (param.Page - 1) * limit
-	err := o.db.
-		WithContext(ctx).
+
+	query := o.db.WithContext(ctx).Model(&models.Order{})
+	if userID != "" {
+		query = query.Where("user_id = ?", userID)
+	}
+
+	err := query.
 		Limit(limit).
 		Offset(offset).
 		Order(sort).
 		Find(&orders).
 		Error
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 
-	err = o.db.
-		WithContext(ctx).
-		Model(&models.Order{}).
-		Count(&total).
-		Error
+	countQuery := o.db.WithContext(ctx).Model(&models.Order{})
+	if userID != "" {
+		countQuery = countQuery.Where("user_id = ?", userID)
+	}
+	err = countQuery.Count(&total).Error
 	if err != nil {
 		return nil, 0, errWrap.WrapError(errConstant.ErrSQLError)
 	}
@@ -97,11 +104,19 @@ func (o *OrderRepository) FindAllWithPagination(
 	return orders, total, nil
 }
 
-func (o *OrderRepository) FindByUUID(ctx context.Context, uuid string) (*models.Order, error) {
+func (o *OrderRepository) FindByUUID(ctx context.Context, id string) (*models.Order, error) {
+	return o.FindByUUIDWithTx(ctx, o.db, id)
+}
+
+func (o *OrderRepository) FindByUUIDWithTx(ctx context.Context, tx *gorm.DB, id string) (*models.Order, error) {
+	db := tx
+	if db == nil {
+		db = o.db
+	}
 	var order models.Order
-	err := o.db.
+	err := db.
 		WithContext(ctx).
-		Where("uuid = ?", uuid).
+		Where("uuid = ?", id).
 		First(&order).
 		Error
 	if err != nil {
@@ -119,37 +134,41 @@ func (o *OrderRepository) FindByUserID(ctx context.Context, userID string) ([]mo
 	err := o.db.
 		WithContext(ctx).
 		Where("user_id = ?", userID).
+		Order("created_at desc").
 		Find(&orders).
 		Error
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errWrap.WrapError(errOrder.ErrOrderNotFound)
-		}
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 
 	return orders, nil
 }
 
-func (o *OrderRepository) incrementCode(ctx context.Context) (*string, error) {
+func (o *OrderRepository) incrementCode(ctx context.Context, tx *gorm.DB) (*string, error) {
+	db := tx
+	if db == nil {
+		db = o.db
+	}
 	var (
 		order  models.Order
 		result string
 		today  = time.Now().Format("20060102")
 	)
-	err := o.db.WithContext(ctx).Order("id desc").First(&order).Error
+	err := db.WithContext(ctx).Order("id desc").First(&order).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 
-	if order.ID != 0 && len(order.Code) >= 9 {
-		orderCode := order.Code
-		splitOrderName, _ := strconv.Atoi(orderCode[4:9])
-		code := splitOrderName + 1
-		result = fmt.Sprintf("ORD-%05d-%s", code, today)
-	} else {
-		result = fmt.Sprintf("ORD-%05d-%s", 1, today)
+	nextNumber := 1
+	if order.ID != 0 {
+		parts := strings.Split(order.Code, "-")
+		if len(parts) >= 2 {
+			if parsed, convErr := strconv.Atoi(parts[1]); convErr == nil && parsed > 0 {
+				nextNumber = parsed + 1
+			}
+		}
 	}
+	result = fmt.Sprintf("ORD-%05d-%s", nextNumber, today)
 
 	return &result, nil
 }
@@ -159,7 +178,7 @@ func (o *OrderRepository) Create(
 	tx *gorm.DB,
 	param *models.Order,
 ) (*models.Order, error) {
-	code, err := o.incrementCode(ctx)
+	code, err := o.incrementCode(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
@@ -188,16 +207,18 @@ func (o *OrderRepository) Update(
 	ctx context.Context,
 	tx *gorm.DB,
 	request *models.Order,
-	uuid uuid.UUID,
+	orderUUID uuid.UUID,
 ) error {
-	err := tx.
+	result := tx.
 		WithContext(ctx).
 		Model(&models.Order{}).
-		Where("uuid = ?", uuid).
-		Updates(request).
-		Error
-	if err != nil {
+		Where("uuid = ?", orderUUID).
+		Updates(request)
+	if result.Error != nil {
 		return errWrap.WrapError(errConstant.ErrSQLError)
+	}
+	if result.RowsAffected == 0 {
+		return errWrap.WrapError(errOrder.ErrOrderNotFound)
 	}
 	return nil
 }

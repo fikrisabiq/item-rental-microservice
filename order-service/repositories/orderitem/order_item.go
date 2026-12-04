@@ -15,6 +15,7 @@ type OrderItemRepository struct {
 
 type IOrderItemRepository interface {
 	FindByOrderID(context.Context, uint) ([]models.OrderItem, error)
+	FindByOrderIDWithTx(context.Context, *gorm.DB, uint) ([]models.OrderItem, error)
 	Create(context.Context, *gorm.DB, []models.OrderItem) error
 }
 
@@ -26,8 +27,20 @@ func (o *OrderItemRepository) FindByOrderID(
 	ctx context.Context,
 	orderID uint,
 ) ([]models.OrderItem, error) {
+	return o.FindByOrderIDWithTx(ctx, o.db, orderID)
+}
+
+func (o *OrderItemRepository) FindByOrderIDWithTx(
+	ctx context.Context,
+	tx *gorm.DB,
+	orderID uint,
+) ([]models.OrderItem, error) {
+	db := tx
+	if db == nil {
+		db = o.db
+	}
 	var orderItems []models.OrderItem
-	err := o.db.
+	err := db.
 		WithContext(ctx).
 		Where("order_id = ?", orderID).
 		Find(&orderItems).

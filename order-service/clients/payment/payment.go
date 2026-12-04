@@ -4,14 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/google/uuid"
 	"net/http"
 	"order-service/clients/config"
 	"order-service/common/util"
 	configApp "order-service/config"
 	"order-service/constants"
+	errConstant "order-service/constants/error"
 	"order-service/domain/dto"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 type PaymentClient struct {
@@ -27,7 +29,12 @@ func NewPaymentClient(client config.IClientConfig) IPaymentClient {
 	return &PaymentClient{client: client}
 }
 
-func (p *PaymentClient) GetPaymentByUUID(ctx context.Context, uuid uuid.UUID) (*PaymentData, error) {
+func (p *PaymentClient) GetPaymentByUUID(ctx context.Context, paymentUUID uuid.UUID) (*PaymentData, error) {
+	token, ok := ctx.Value(constants.Token).(string)
+	if !ok || token == "" {
+		return nil, errConstant.ErrUnauthorized
+	}
+
 	unixTime := time.Now().Unix()
 	generateAPIKey := fmt.Sprintf("%s:%s:%d",
 		configApp.Config.AppName,
@@ -35,7 +42,6 @@ func (p *PaymentClient) GetPaymentByUUID(ctx context.Context, uuid uuid.UUID) (*
 		unixTime,
 	)
 	apiKey := util.GenerateSHA256(generateAPIKey)
-	token := ctx.Value(constants.Token).(string)
 	bearerToken := fmt.Sprintf("Bearer %s", token)
 
 	var response PaymentResponse
@@ -44,11 +50,15 @@ func (p *PaymentClient) GetPaymentByUUID(ctx context.Context, uuid uuid.UUID) (*
 		Set(constants.XServiceName, configApp.Config.AppName).
 		Set(constants.XApiKey, apiKey).
 		Set(constants.XRequestAt, fmt.Sprintf("%d", unixTime)).
-		Get(fmt.Sprintf("%s/api/v1/payment/%s", p.client.BaseURL(), uuid))
+		Get(fmt.Sprintf("%s/api/v1/payment/%s", p.client.BaseURL(), paymentUUID))
 
 	resp, _, errs := request.EndStruct(&response)
 	if len(errs) > 0 {
 		return nil, errs[0]
+	}
+
+	if resp == nil {
+		return nil, fmt.Errorf("payment response: empty response")
 	}
 
 	if resp.StatusCode != http.StatusOK {
@@ -59,6 +69,11 @@ func (p *PaymentClient) GetPaymentByUUID(ctx context.Context, uuid uuid.UUID) (*
 }
 
 func (p *PaymentClient) CreatePaymentLink(ctx context.Context, req *dto.PaymentRequest) (*PaymentData, error) {
+	token, ok := ctx.Value(constants.Token).(string)
+	if !ok || token == "" {
+		return nil, errConstant.ErrUnauthorized
+	}
+
 	unixTime := time.Now().Unix()
 	generateAPIKey := fmt.Sprintf("%s:%s:%d",
 		configApp.Config.AppName,
@@ -66,7 +81,6 @@ func (p *PaymentClient) CreatePaymentLink(ctx context.Context, req *dto.PaymentR
 		unixTime,
 	)
 	apiKey := util.GenerateSHA256(generateAPIKey)
-	token := ctx.Value(constants.Token).(string)
 	bearerToken := fmt.Sprintf("Bearer %s", token)
 
 	body, err := json.Marshal(req)
@@ -87,11 +101,15 @@ func (p *PaymentClient) CreatePaymentLink(ctx context.Context, req *dto.PaymentR
 		return nil, errs[0]
 	}
 
+	if resp == nil {
+		return nil, fmt.Errorf("payment response: empty response")
+	}
+
 	var response PaymentResponse
 	if resp.StatusCode != http.StatusCreated {
 		err = json.Unmarshal([]byte(bodyResp), &response)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("payment response status %d: %w", resp.StatusCode, err)
 		}
 		paymentError := fmt.Errorf("payment response: %s", response.Message)
 		return nil, paymentError

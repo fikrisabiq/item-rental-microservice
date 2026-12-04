@@ -58,8 +58,36 @@ var command = &cobra.Command{
 		service := services.NewServiceRegistry(repository, client)
 		controller := controllers.NewControllerRegistry(service)
 
-		serveHttp(controller, client)
-		serveKafkaConsumer(service)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		httpServer := buildHttpServer(controller, client)
+		httpErrCh := make(chan error, 1)
+		go func() {
+			logrus.Infof("order-service listening on %s", httpServer.Addr)
+			if serveErr := httpServer.ListenAndServe(); serveErr != nil && serveErr != http.ErrServerClosed {
+				httpErrCh <- serveErr
+			}
+		}()
+
+		go serveKafkaConsumer(ctx, service)
+
+		signals := make(chan os.Signal, 1)
+		signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+
+		select {
+		case sig := <-signals:
+			logrus.Infof("received signal %s, shutting down order-service", sig)
+		case serveErr := <-httpErrCh:
+			logrus.Errorf("http server error: %v", serveErr)
+		}
+
+		cancel()
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer shutdownCancel()
+		if shutdownErr := httpServer.Shutdown(shutdownCtx); shutdownErr != nil {
+			logrus.Errorf("failed to shutdown http server gracefully: %v", shutdownErr)
+		}
 	},
 }
 
@@ -69,7 +97,7 @@ func Run() {
 	}
 }
 
-func serveHttp(controller controllers.IControllerRegistry, client clients.IClientRegistry) {
+func buildHttpServer(controller controllers.IControllerRegistry, client clients.IClientRegistry) *http.Server {
 	router := gin.Default()
 	router.Use(middlewares.HandlePanic())
 	router.NoRoute(func(c *gin.Context) {
@@ -84,16 +112,7 @@ func serveHttp(controller controllers.IControllerRegistry, client clients.IClien
 			Message: "Welcome to Order Service",
 		})
 	})
-	router.Use(func(c *gin.Context) {
-		c.Writer.Header().Set("Access-Control-Allow-Origin", "*")
-		c.Writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, PATCH")
-		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, x-service-name, x-request-at, x-api-key")
-		if c.Request.Method == "OPTIONS" {
-			c.AbortWithStatus(204)
-			return
-		}
-		c.Next()
-	})
+	router.Use(corsMiddleware(config.Config.AllowedOrigins))
 
 	lmt := tollbooth.NewLimiter(
 		config.Config.RateLimiterMaxRequest,
@@ -106,17 +125,64 @@ func serveHttp(controller controllers.IControllerRegistry, client clients.IClien
 	route := routes.NewRouteRegistry(group, controller, client)
 	route.Serve()
 
-	go func() {
-		port := fmt.Sprintf(":%d", config.Config.Port)
-		router.Run(port)
-	}()
+	return &http.Server{
+		Addr:    fmt.Sprintf(":%d", config.Config.Port),
+		Handler: router,
+	}
 }
 
-func serveKafkaConsumer(service services.IServiceRegistry) {
+func corsMiddleware(allowedOrigins []string) gin.HandlerFunc {
+	allowed := make(map[string]struct{}, len(allowedOrigins))
+	allowAll := false
+	for _, origin := range allowedOrigins {
+		if origin == "*" {
+			allowAll = true
+			continue
+		}
+		if origin != "" {
+			allowed[origin] = struct{}{}
+		}
+	}
+
+	return func(c *gin.Context) {
+		origin := c.GetHeader("Origin")
+		if origin != "" {
+			if _, ok := allowed[origin]; ok {
+				c.Writer.Header().Set("Access-Control-Allow-Origin", origin)
+				c.Writer.Header().Set("Vary", "Origin")
+			} else if allowAll {
+				c.Writer.Header().Set("Access-Control-Allow-Origin", "*")
+			}
+		}
+		c.Writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, PATCH, OPTIONS")
+		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, x-service-name, x-request-at, x-api-key")
+		if c.Request.Method == http.MethodOptions {
+			c.AbortWithStatus(http.StatusNoContent)
+			return
+		}
+		c.Next()
+	}
+}
+
+func serveKafkaConsumer(ctx context.Context, service services.IServiceRegistry) {
+	brokers := config.Config.Kafka.Brokers
+	groupID := config.Config.Kafka.GroupID
+	topics := config.Config.Kafka.Topics
+	if len(brokers) == 0 || groupID == "" || len(topics) == 0 {
+		logrus.Warn("kafka consumer skipped: brokers, groupID, or topics are not configured")
+		return
+	}
+
 	kafkaConsumerConfig := sarama.NewConfig()
-	kafkaConsumerConfig.Consumer.MaxWaitTime = time.Duration(config.Config.Kafka.MaxWaitTimeInMs) * time.Millisecond
-	kafkaConsumerConfig.Consumer.MaxProcessingTime = time.Duration(config.Config.Kafka.MaxProcessingTimeInMs) * time.Millisecond
-	kafkaConsumerConfig.Consumer.Retry.Backoff = time.Duration(config.Config.Kafka.BackOffTimeInMs) * time.Millisecond
+	if config.Config.Kafka.MaxWaitTimeInMs > 0 {
+		kafkaConsumerConfig.Consumer.MaxWaitTime = time.Duration(config.Config.Kafka.MaxWaitTimeInMs) * time.Millisecond
+	}
+	if config.Config.Kafka.MaxProcessingTimeInMs > 0 {
+		kafkaConsumerConfig.Consumer.MaxProcessingTime = time.Duration(config.Config.Kafka.MaxProcessingTimeInMs) * time.Millisecond
+	}
+	if config.Config.Kafka.BackOffTimeInMs > 0 {
+		kafkaConsumerConfig.Consumer.Retry.Backoff = time.Duration(config.Config.Kafka.BackOffTimeInMs) * time.Millisecond
+	}
 	kafkaConsumerConfig.Consumer.Offsets.Initial = sarama.OffsetNewest
 	kafkaConsumerConfig.Consumer.Offsets.AutoCommit.Enable = true
 	kafkaConsumerConfig.Consumer.Offsets.AutoCommit.Interval = 1 * time.Second
@@ -124,41 +190,40 @@ func serveKafkaConsumer(service services.IServiceRegistry) {
 		sarama.NewBalanceStrategyRoundRobin(),
 	}
 
-	brokers := config.Config.Kafka.Brokers
-	groupID := config.Config.Kafka.GroupID
-	topics := config.Config.Kafka.Topics
 	consumerGroup, err := sarama.NewConsumerGroup(brokers, groupID, kafkaConsumerConfig)
 	if err != nil {
 		logrus.Errorf("failed to create consumer group: %v", err)
 		return
 	}
-	defer consumerGroup.Close()
+	defer func() {
+		if closeErr := consumerGroup.Close(); closeErr != nil {
+			logrus.Errorf("failed to close consumer group: %v", closeErr)
+		}
+	}()
 
 	consumer := kafka.NewConsumerGroup()
 	kafkaRegistry := kafka2.NewKafkaRegistry(service)
 	kafkaConsumer := kafka.NewKafkaConsumer(consumer, kafkaRegistry)
 	kafkaConsumer.Register()
 
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go func() {
-		for {
-			err = consumerGroup.Consume(ctx, topics, consumer)
-			if err != nil {
-				logrus.Errorf("failed to consume: %v", err)
-				panic(err)
-			}
-
+	logrus.Infof("kafka consumer started")
+	for {
+		err = consumerGroup.Consume(ctx, topics, consumer)
+		if err != nil {
 			if ctx.Err() != nil {
+				break
+			}
+			logrus.Errorf("failed to consume: %v", err)
+			select {
+			case <-ctx.Done():
 				return
+			case <-time.After(2 * time.Second):
 			}
 		}
-	}()
 
-	logrus.Infof("kafka consumer started")
-	<-signals
+		if ctx.Err() != nil {
+			break
+		}
+	}
 	logrus.Infof("kafka consumer stopped")
 }

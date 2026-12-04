@@ -37,27 +37,41 @@ func (c *ConsumerGroup) ConsumeClaim(session sarama.ConsumerGroupSession, claim 
 		handler, ok := c.handler[TopicName(message.Topic)]
 		if !ok {
 			logrus.Errorf("handler for topic %s not found", message.Topic)
+			session.MarkMessage(message, "no handler registered")
 			continue
 		}
 
 		var err error
 		maxRetry := config.Config.Kafka.MaxRetry
+		if maxRetry < 1 {
+			maxRetry = 1
+		}
+		backoff := time.Duration(config.Config.Kafka.BackOffTimeInMs) * time.Millisecond
+
 		for attempt := 1; attempt <= maxRetry; attempt++ {
-			err = handler(context.Background(), message)
+			err = handler(session.Context(), message)
 			if err == nil {
 				break
 			}
 
-			logrus.Errorf("error handling message pn %s, attempt %d: %v", message.Topic, attempt, err)
+			logrus.Errorf("error handling message on %s, attempt %d: %v", message.Topic, attempt, err)
 			if attempt == maxRetry {
-				logrus.Errorf("max retry reached, message will be ignored")
+				logrus.Errorf("max retry reached, message will be skipped")
+				break
+			}
+			if backoff > 0 {
+				select {
+				case <-session.Context().Done():
+					return session.Context().Err()
+				case <-time.After(backoff):
+				}
 			}
 		}
 
 		if err != nil {
 			logrus.Errorf("error handling message on %s: %v", message.Topic, err)
 			session.MarkMessage(message, err.Error())
-			break
+			continue
 		}
 		session.MarkMessage(message, time.Now().UTC().String())
 	}

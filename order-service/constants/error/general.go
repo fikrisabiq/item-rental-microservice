@@ -19,5 +19,7 @@ var GeneralErrors = []error{
 	ErrTooManyRequests,
 	ErrUnauthorized,
 	ErrInvalidToken,
+	ErrInvalidUploadFile,
+	ErrSizeTooBig,
 	ErrForbidden,
 }

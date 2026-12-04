@@ -7,7 +7,7 @@ import (
 
 type OrderHistory struct {
 	ID        uint                        `gorm:"primaryKey;autoIncrement"`
-	OrderID   uint                        `gorm:"type:bigint;not null"`
+	OrderID   uint                        `gorm:"type:bigint;not null;index"`
 	Status    constants.OrderStatusString `gorm:"type:varchar(30);not null"`
 	CreatedAt *time.Time
 	UpdatedAt *time.Time

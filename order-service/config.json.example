@@ -3,6 +3,9 @@
   "appName": "order-service",
   "appEnv": "local",
   "signatureKey": "",
+  "allowedOrigins": [
+    "http://localhost:3000"
+  ],
   "database": {
     "host": "localhost",
     "port": 5432,
@@ -32,12 +35,12 @@
   },
   "kafka": {
     "brokers": ["localhost:9092"],
-    "timeoutInMs": 100,
+    "timeoutInMS": 100,
     "maxRetry": 3,
     "maxWaitTimeInMs": 100,
     "maxProcessingTimeInMs": 200,
-    "backoffTimeInMs": 100,
-    "topics": [],
-    "groupID": ""
+    "backOffTimeInMs": 100,
+    "topics": ["payment-service-callback"],
+    "groupID": "order-service-group"
   }
 }

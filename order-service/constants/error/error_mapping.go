@@ -1,18 +1,17 @@
 package error
 
 import (
-	errORder "order-service/constants/error/order"
+	errOrder "order-service/constants/error/order"
 )
 
 func ErrMapping(err error) bool {
-	var (
-		GeneralErrors = GeneralErrors
-		OrderErrors   = errORder.OrderErrors
-	)
+	if err == nil {
+		return false
+	}
 
-	allErrors := make([]error, 0)
+	allErrors := make([]error, 0, len(GeneralErrors)+len(errOrder.OrderErrors))
 	allErrors = append(allErrors, GeneralErrors...)
-	allErrors = append(allErrors, OrderErrors...)
+	allErrors = append(allErrors, errOrder.OrderErrors...)
 
 	for _, item := range allErrors {
 		if err.Error() == item.Error() {

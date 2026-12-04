@@ -9,6 +9,7 @@ import (
 	clientUser "order-service/clients/user"
 	"order-service/common/util"
 	"order-service/constants"
+	errConstant "order-service/constants/error"
 	errOrder "order-service/constants/error/order"
 	"order-service/domain/dto"
 	"order-service/domain/models"
@@ -37,26 +38,64 @@ func NewOrderService(repository repositories.IRepositoryRegistry, client clients
 	return &OrderService{repository: repository, client: client}
 }
 
+func derefTime(t *time.Time) time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	return *t
+}
+
+func authenticatedUser(ctx context.Context) (*clientUser.UserData, error) {
+	user, ok := ctx.Value(constants.User).(*clientUser.UserData)
+	if !ok || user == nil {
+		return nil, errConstant.ErrUnauthorized
+	}
+	return user, nil
+}
+
+func isAdmin(user *clientUser.UserData) bool {
+	return user != nil && strings.EqualFold(user.Role, constants.Admin)
+}
+
 func (o *OrderService) GetAllWithPagination(ctx context.Context, param *dto.OrderRequestParam) (*util.PaginationResult, error) {
-	orders, total, err := o.repository.GetOrder().FindAllWithPagination(ctx, param)
+	currentUser, err := authenticatedUser(ctx)
 	if err != nil {
 		return nil, err
 	}
+
+	userIDFilter := ""
+	if !isAdmin(currentUser) {
+		userIDFilter = currentUser.UUID.String()
+	}
+
+	orders, total, err := o.repository.GetOrder().FindAllWithPagination(ctx, param, userIDFilter)
+	if err != nil {
+		return nil, err
+	}
+
+	userNameCache := map[uuid.UUID]string{
+		currentUser.UUID: currentUser.Name,
+	}
 	orderResults := make([]dto.OrderResponse, 0, len(orders))
 	for _, order := range orders {
-		user, err := o.client.GetUser().GetUserByUUID(ctx, order.UserID)
-		if err != nil {
-			return nil, err
+		userName, cached := userNameCache[order.UserID]
+		if !cached {
+			user, err := o.client.GetUser().GetUserByUUID(ctx, order.UserID)
+			if err != nil {
+				return nil, err
+			}
+			userName = user.Name
+			userNameCache[order.UserID] = userName
 		}
 		orderResults = append(orderResults, dto.OrderResponse{
 			UUID:      order.UUID,
 			Code:      order.Code,
-			UserName:  user.Name,
+			UserName:  userName,
 			Amount:    order.Amount,
 			Status:    order.Status.GetStatusString(),
 			OrderDate: order.Date,
-			CreatedAt: *order.CreatedAt,
-			UpdatedAt: *order.UpdatedAt,
+			CreatedAt: derefTime(order.CreatedAt),
+			UpdatedAt: derefTime(order.UpdatedAt),
 		})
 	}
 
@@ -76,69 +115,89 @@ func (o *OrderService) GetByUUID(ctx context.Context, orderUUID string) (*dto.Or
 		return nil, errOrder.ErrInvalidUUID
 	}
 
-	var (
-		order *models.Order
-		user  *clientUser.UserData
-		err   error
-	)
-	order, err = o.repository.GetOrder().FindByUUID(ctx, orderUUID)
+	currentUser, err := authenticatedUser(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	user, err = o.client.GetUser().GetUserByUUID(ctx, order.UserID)
+	order, err := o.repository.GetOrder().FindByUUID(ctx, orderUUID)
 	if err != nil {
 		return nil, err
+	}
+
+	if !isAdmin(currentUser) && order.UserID != currentUser.UUID {
+		return nil, errConstant.ErrForbidden
+	}
+
+	userName := currentUser.Name
+	if order.UserID != currentUser.UUID {
+		user, err := o.client.GetUser().GetUserByUUID(ctx, order.UserID)
+		if err != nil {
+			return nil, err
+		}
+		userName = user.Name
 	}
 
 	response := dto.OrderResponse{
 		UUID:      order.UUID,
 		Code:      order.Code,
-		UserName:  user.Name,
+		UserName:  userName,
 		Amount:    order.Amount,
 		Status:    order.Status.GetStatusString(),
 		OrderDate: order.Date,
-		CreatedAt: *order.CreatedAt,
-		UpdatedAt: *order.UpdatedAt,
+		CreatedAt: derefTime(order.CreatedAt),
+		UpdatedAt: derefTime(order.UpdatedAt),
 	}
 	return &response, nil
 }
 
 func (o *OrderService) GetOrderByUserID(ctx context.Context) ([]dto.OrderByUserIDResponse, error) {
-	var (
-		order []models.Order
-		user  = ctx.Value(constants.User).(*clientUser.UserData)
-		err   error
-	)
-	order, err = o.repository.GetOrder().FindByUserID(ctx, user.UUID.String())
+	user, err := authenticatedUser(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	orderLists := make([]dto.OrderByUserIDResponse, 0, len(order))
-	for _, item := range order {
-		payment, err := o.client.GetPayment().GetPaymentByUUID(ctx, item.PaymentID)
-		if err != nil {
-			return nil, err
+	orders, err := o.repository.GetOrder().FindByUserID(ctx, user.UUID.String())
+	if err != nil {
+		return nil, err
+	}
+
+	orderLists := make([]dto.OrderByUserIDResponse, 0, len(orders))
+	for _, item := range orders {
+		var (
+			paymentLink string
+			invoiceLink *string
+		)
+		if item.PaymentID != uuid.Nil {
+			payment, err := o.client.GetPayment().GetPaymentByUUID(ctx, item.PaymentID)
+			if err != nil {
+				return nil, err
+			}
+			paymentLink = payment.PaymentLink
+			invoiceLink = payment.InvoiceLink
 		}
 
 		orderLists = append(orderLists, dto.OrderByUserIDResponse{
 			Code:        item.Code,
-			Amount:      fmt.Sprintf("%s", util.RupiahFormat(&item.Amount)),
+			Amount:      util.RupiahFormat(&item.Amount),
 			Status:      item.Status.GetStatusString(),
 			OrderDate:   item.Date.Format(time.DateOnly),
-			PaymentLink: payment.PaymentLink,
-			InvoiceLink: payment.InvoiceLink,
+			PaymentLink: paymentLink,
+			InvoiceLink: invoiceLink,
 		})
 	}
 	return orderLists, nil
 }
 
 func (o *OrderService) Create(ctx context.Context, request *dto.OrderRequest) (*dto.OrderResponse, error) {
+	user, err := authenticatedUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	var (
 		order           *models.Order
-		txErr, err      error
-		user            = ctx.Value(constants.User).(*clientUser.UserData)
+		txErr           error
 		itemData        *clientItem.ItemData
 		paymentResponse *clientPayment.PaymentData
 		totalAmount     float64
@@ -267,8 +326,8 @@ func (o *OrderService) Create(ctx context.Context, request *dto.OrderRequest) (*
 		Status:      order.Status.GetStatusString(),
 		OrderDate:   order.Date,
 		PaymentLink: paymentResponse.PaymentLink,
-		CreatedAt:   *order.CreatedAt,
-		UpdatedAt:   *order.UpdatedAt,
+		CreatedAt:   derefTime(order.CreatedAt),
+		UpdatedAt:   derefTime(order.UpdatedAt),
 	}
 	return &response, nil
 }
@@ -307,23 +366,26 @@ func (o *OrderService) mapPaymentStatusToOrder(request *dto.PaymentData) (consta
 }
 
 func (o *OrderService) HandlePayment(ctx context.Context, request *dto.PaymentData) error {
-	var (
-		err, txErr error
-		order      *models.Order
-		orderItems []models.OrderItem
-	)
+	if request == nil || request.OrderID == uuid.Nil {
+		return errOrder.ErrInvalidUUID
+	}
+
 	status, body := o.mapPaymentStatusToOrder(request)
 	if body == nil {
 		return nil
 	}
 
-	err = o.repository.GetTx().Transaction(func(tx *gorm.DB) error {
-		txErr = o.repository.GetOrder().Update(ctx, tx, body, request.OrderID)
+	return o.repository.GetTx().Transaction(func(tx *gorm.DB) error {
+		order, txErr := o.repository.GetOrder().FindByUUIDWithTx(ctx, tx, request.OrderID.String())
 		if txErr != nil {
 			return txErr
 		}
 
-		order, txErr = o.repository.GetOrder().FindByUUID(ctx, request.OrderID.String())
+		if request.Status == constants.SettlementPaymentStatus && order.IsPaid && order.Status == constants.PaymentSuccess {
+			return nil
+		}
+
+		txErr = o.repository.GetOrder().Update(ctx, tx, body, request.OrderID)
 		if txErr != nil {
 			return txErr
 		}
@@ -337,7 +399,7 @@ func (o *OrderService) HandlePayment(ctx context.Context, request *dto.PaymentDa
 		}
 
 		if request.Status == constants.SettlementPaymentStatus {
-			orderItems, txErr = o.repository.GetOrderItem().FindByOrderID(ctx, order.ID)
+			orderItems, txErr := o.repository.GetOrderItem().FindByOrderIDWithTx(ctx, tx, order.ID)
 			if txErr != nil {
 				return txErr
 			}
@@ -359,8 +421,4 @@ func (o *OrderService) HandlePayment(ctx context.Context, request *dto.PaymentDa
 		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-	return nil
 }

@@ -15,6 +15,7 @@ type AppConfig struct {
 	AppName               string          `json:"appName"`
 	AppEnv                string          `json:"appEnv"`
 	SignatureKey          string          `json:"signatureKey"`
+	AllowedOrigins        []string        `json:"allowedOrigins"`
 	Database              Database        `json:"database"`
 	RateLimiterMaxRequest float64         `json:"rateLimiterMaxRequest"`
 	RateLimiterTimeSecond int             `json:"rateLimiterTimeSecond"`

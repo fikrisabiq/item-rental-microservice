@@ -37,13 +37,13 @@ func (o *OrderRoute) Run() {
 		constants.Admin,
 		constants.Customer,
 	}, o.client), o.GetOrder().GetAllWithPagination)
+	group.GET("/user", middlewares.CheckRole([]string{
+		constants.Customer,
+	}, o.client), o.GetOrder().GetOrderByUserID)
 	group.GET("/:uuid", middlewares.CheckRole([]string{
 		constants.Admin,
 		constants.Customer,
 	}, o.client), o.GetOrder().GetByUUID)
-	group.GET("/user", middlewares.CheckRole([]string{
-		constants.Customer,
-	}, o.client), o.GetOrder().GetOrderByUserID)
 	group.POST("", middlewares.CheckRole([]string{
 		constants.Customer,
 	}, o.client), o.GetOrder().Create)
