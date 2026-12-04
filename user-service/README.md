@@ -1,22 +1,22 @@
 # User Service (`user-service`)
 
-Layanan backend Go + Gin + GORM untuk manajemen **pengguna (user)** dan **autentikasi/otorisasi (auth)** yang terintegrasi dengan layanan internal lainnya (seperti `item-service`).
+Layanan backend Go + Gin + GORM untuk manajemen **pengguna (user)**, **role**, dan **autentikasi/otorisasi (JWT)** yang digunakan bersama oleh seluruh microservice lainnya.
 
 ## Struktur Direktori
 
-```
+```text
 user-service
-├── cmd              -> Entry point server, konfigurasi awal, dan auto-migrate GORM
+├── cmd              -> Entry point server, konfigurasi awal, auto-migrate GORM, dan seeder
 ├── common           -> Utilitas umum (helper, error handling, response formatter)
-├── config           -> Konfigurasi aplikasi, database, dan environment variable
+├── config           -> Konfigurasi aplikasi, PostgreSQL, dan environment variable
 ├── constants        -> Konstanta global (role, header, dan error mapping)
 ├── controllers      -> HTTP handler Gin untuk manajemen user dan auth
 ├── database
-│   └── seeders      -> Script untuk mengisi data awal (seeding) ke database
+│   └── seeder       -> Script pengisian data awal (role & akun admin) ke database
 ├── domain
 │   ├── dto          -> Request & response DTO untuk user dan auth
 │   └── models       -> Model GORM untuk struktur tabel database
-├── middlewares      -> Middleware request/response (autentikasi JWT, validasi, recovery)
+├── middlewares      -> Panic recovery, rate limiter, API key & JWT middleware
 ├── repositories     -> Query dan akses data ke database
 ├── routes           -> Definisi endpoint REST API Gin
 └── services         -> Business logic untuk manajemen user dan autentikasi
@@ -24,14 +24,15 @@ user-service
 
 ## Skema Database
 
-> *Sesuaikan kolom di bawah ini dengan model GORM aktual di `domain/models`.*
-
 - **`roles`**: `id`, `code`, `name`, `created_at`, `updated_at`
-- **`users`**: `id`, `uuid`, `role_id` (FK -> `roles.id`), `name`, `username`, `email`, `password`, `phone_number`, `created_at`, `updated_at`, `deleted_at`
+- **`users`**: `id`, `uuid`, `role_id` (FK -> `roles.id`), `name`, `username`, `email`, `password`, `phone_number`, `created_at`, `updated_at`
+
+## Integrasi Layanan
+
+- **PostgreSQL** — Penyimpanan data `roles` dan `users` (database default: `user_service`)
+- **Konsumen Internal** — Dipanggil oleh `item-service`, `payment-service`, dan `order-service` untuk validasi token JWT dan pengambilan data pengguna
 
 ## Endpoint API (`/api/v1`)
-
-> *Sesuaikan daftar endpoint di bawah ini dengan definisi aktual di folder `routes`.*
 
 ### Auth & User (`/api/v1/auth`)
 - `POST /api/v1/auth/register` — Registrasi pengguna baru
@@ -42,10 +43,22 @@ user-service
 
 ## Cara Setup
 
-1. Clone repositori ini.
-2. Jalankan `go mod tidy` untuk mengunduh seluruh dependensi.
-3. Salin `config.json.example` menjadi `config.json` dan sesuaikan konfigurasi database serta secret key.
-4. Opsional: salin `.env.example` menjadi `.env` jika ingin menjalankan layanan menggunakan Consul.
+Pastikan infrastruktur PostgreSQL sudah berjalan, lalu jalankan perintah berikut:
+
+```bash
+# Masuk ke direktori user-service
+cd user-service
+
+# Unduh seluruh dependensi Go
+go mod tidy
+
+# Salin file konfigurasi lalu sesuaikan database, signatureKey, allowedOrigins, dan jwtSecretKey
+cp config.json.example config.json
+
+# Opsional: salin .env.example dari root jika menggunakan Consul atau SEED_ADMIN_PASSWORD
+# (fallback password admin123 hanya aktif saat appEnv = "local")
+cp ../.env.example .env
+```
 
 ## Cara Menjalankan
 
@@ -54,13 +67,14 @@ user-service
 # Jalankan hanya saat pertama kali setup atau setelah menambah dependensi baru
 make watch-prepare
 
-# Jalankan server
+# Jalankan server dengan hot reload
 make watch
 ```
 
 ### Menggunakan Docker
 ```bash
-docker-compose up -d --build --force-recreate
+# Menjalankan docker compose up -d --build --force-recreate
+make docker-compose
 ```
 
 ### Build Binary

@@ -1,6 +1,6 @@
 # Order Service (`order-service`)
 
-Layanan backend Go + Gin + GORM untuk manajemen **pesanan (order)** sewa barang yang terintegrasi langsung dengan `user-service`, `item-service`, dan `payment-service`.
+Layanan backend Go + Gin + GORM untuk manajemen **pesanan (order)** sewa barang yang terintegrasi dengan `user-service`, `item-service`, `payment-service`, dan **Apache Kafka** (consumer callback pembayaran).
 
 ## Struktur Direktori
 
@@ -9,16 +9,16 @@ order-service
 ├── clients          -> Client untuk memanggil layanan internal (user-service, item-service, payment-service)
 ├── cmd              -> Entry point server, konfigurasi awal, auto-migrate GORM, dan Kafka consumer
 ├── common           -> Utilitas umum (helper, error handling, response formatter)
-├── config           -> Konfigurasi aplikasi, database, dan internal service
-├── constants        -> Konstanta global (status order, status item, header, dan error mapping)
+├── config           -> Konfigurasi aplikasi, PostgreSQL, Kafka, dan internal service
+├── constants        -> Konstanta global (status order, status item, status pembayaran, header, error mapping)
 ├── controllers      -> HTTP handler Gin dan Kafka consumer handler
 ├── domain
 │   ├── dto          -> Request & response DTO untuk order dan integrasi internal
 │   └── models       -> Model GORM untuk struktur tabel database
-├── middlewares      -> Middleware request/response (autentikasi JWT, API key, role check, rate limiter)
+├── middlewares      -> Panic recovery, rate limiter, API key & JWT role middleware
 ├── repositories     -> Query dan akses data ke database
 ├── routes           -> Definisi endpoint REST API Gin
-└── services         -> Business logic untuk manajemen order & callback pembayaran
+└── services         -> Business logic untuk manajemen order, sinkronisasi stok, dan callback pembayaran
 ```
 
 ## Skema Database
@@ -27,19 +27,21 @@ order-service
 - **`order_items`**: `id`, `order_id` (FK -> `orders.id`), `item_id`, `quantity`, `price`, `created_at`, `updated_at`
 - **`order_histories`**: `id`, `order_id` (FK -> `orders.id`), `status`, `created_at`, `updated_at`
 
-## Integrasi Layanan Internal (`config.json`)
+## Integrasi Layanan
 
-- `internalService.user` (`http://localhost:8001`) — Validasi token & data user
-- `internalService.item` (`http://localhost:8002`) — Mengambil detail barang (`GET /api/v1/item/:uuid`) dan memperbarui status barang menjadi `Rented` saat pembayaran `settlement` (`PATCH /api/v1/item/status`)
-- `internalService.payment` (`http://localhost:8003`) — Membuat payment link & mengambil detail pembayaran
+- **PostgreSQL** — Penyimpanan data `orders`, `order_items`, dan `order_histories` (database default: `order_service`)
+- **`internalService.user`** (`http://localhost:8001`) — Validasi token JWT & pengambilan data user
+- **`internalService.item`** (`http://localhost:8002`) — Mengambil detail barang (`GET /api/v1/item/:uuid`) dan menyesuaikan stok secara atomik (`PATCH /api/v1/item/stock` — `deduct` saat order dibuat, `restore` saat pembuatan order gagal atau pembayaran `expire`)
+- **`internalService.payment`** (`http://localhost:8003`) — Membuat payment link & mengambil detail pembayaran
+- **Apache Kafka (Consumer)** — Mengonsumsi event status pembayaran dari topik `payment-service-callback`
 
 ## Endpoint API (`/api/v1`)
 
 ### Order (`/api/v1/order`)
-- `GET /api/v1/order` — Daftar pesanan dengan pagination & sorting (Admin, Customer)
-- `GET /api/v1/order/:uuid` — Detail pesanan berdasarkan UUID (Admin, Customer)
-- `GET /api/v1/order/user` — Daftar pesanan milik user yang sedang login (Customer)
-- `POST /api/v1/order` — Buat pesanan sewa baru (Customer)
+- `GET /api/v1/order` — Daftar pesanan dengan pagination & sorting *(Admin: semua pesanan; Customer: pesanan sendiri)*
+- `GET /api/v1/order/:uuid` — Detail pesanan berdasarkan UUID *(Admin / pemilik pesanan)*
+- `GET /api/v1/order/user` — Daftar pesanan milik user yang sedang login *(Customer)*
+- `POST /api/v1/order` — Buat pesanan sewa baru *(Customer — maks. 100 item, `rentalDays` 1–365)*
 
 Contoh payload `POST /api/v1/order`:
 
@@ -52,9 +54,40 @@ Contoh payload `POST /api/v1/order`:
 
 ## Cara Setup
 
-1. Salin `config.json.example` menjadi `config.json` dan `.env.example` menjadi `.env`, lalu sesuaikan konfigurasi PostgreSQL, Kafka (`brokers`, `topics`, `groupID`), `signatureKey`, `allowedOrigins`, serta `internalService` (`user`, `item`, `payment`).
-2. Jalankan server:
-   ```bash
-   go mod tidy
-   go run main.go serve
-   ```
+Pastikan infrastruktur PostgreSQL, Kafka, `user-service`, `item-service`, dan `payment-service` sudah berjalan, lalu jalankan perintah berikut:
+
+```bash
+# Masuk ke direktori order-service
+cd order-service
+
+# Unduh seluruh dependensi Go
+go mod tidy
+
+# Salin file konfigurasi lalu sesuaikan database, kafka (brokers, topics, groupID), signatureKey, allowedOrigins, dan internalService
+cp config.json.example config.json
+
+# Opsional: salin .env.example dari root jika menggunakan Consul
+cp ../.env.example .env
+```
+
+## Cara Menjalankan
+
+### Development (Hot Reload)
+```bash
+# Jalankan hanya saat pertama kali setup atau setelah menambah dependensi baru
+make watch-prepare
+
+# Jalankan server dengan hot reload
+make watch
+```
+
+### Menggunakan Docker
+```bash
+# Menjalankan docker compose up -d --build --force-recreate
+make docker-compose
+```
+
+### Build Binary
+```bash
+make build
+```
