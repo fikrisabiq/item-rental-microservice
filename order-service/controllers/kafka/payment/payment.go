@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	errOrder "order-service/constants/error/order"
 	"order-service/domain/dto"
 	"order-service/services"
 
@@ -37,7 +38,7 @@ func (p *PaymentKafka) HandlePayment(ctx context.Context, message *sarama.Consum
 	err = json.Unmarshal(message.Value, &body)
 	if err != nil {
 		logrus.Errorf("failed to unmarshal message: %v", err)
-		return err
+		return fmt.Errorf("%w: %v", errOrder.ErrInvalidKafkaPayload, err)
 	}
 
 	data := body.Body.Data

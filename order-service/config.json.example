@@ -26,7 +26,8 @@
     },
     "item": {
       "host": "http://localhost:8002",
-      "signatureKey": ""
+      "signatureKey": "",
+      "internalSignatureKey": ""
     },
     "payment": {
       "host": "http://localhost:8003",

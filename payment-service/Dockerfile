@@ -4,8 +4,7 @@ FROM surnet/alpine-wkhtmltopdf:3.20.2-0.12.6-full AS wkhtmltopdf
 # --- Tahap 2: Builder ---
 FROM golang:1.27-alpine AS builder
 
-# Gabungkan update dan instalasi paket dalam satu layer, serta hapus paket yang tidak perlu (python3, net-tools)
-RUN apk update && apk add --no-cache git openssh tzdata build-base
+RUN apk update && apk add --no-cache git openssh tzdata
 
 WORKDIR /app
 
@@ -13,12 +12,11 @@ WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download
 
-# Salin sisa source code dan konfigurasi
-COPY .env.example .env
+# Salin source code dan template
 COPY . .
 
-# Build binary
-RUN make build
+# Build binary statis tanpa CGO dengan optimasi ukuran
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /app/payment-service .
 
 # --- Tahap 3: Final Image ---
 FROM alpine:3.22
@@ -58,10 +56,9 @@ COPY --from=wkhtmltopdf /bin/wkhtmltoimage /bin/wkhtmltoimage
 
 WORKDIR /app
 
-# Hanya salin file binary dan .env (tidak menyalin seluruh source code)
+# Salin binary dan template invoice; konfigurasi (.env / config.json) disediakan saat runtime via env/mount/Consul
 COPY --from=builder --chown=appuser:appuser /app/payment-service /app/payment-service
-COPY --from=builder --chown=appuser:appuser /app/.env /app/.env
-COPY --from=builder --chown=appuser:appuser /app/config.json /app/config.json
+COPY --from=builder --chown=appuser:appuser /app/template /app/template
 
 # Jalankan container sebagai non-root user
 USER appuser

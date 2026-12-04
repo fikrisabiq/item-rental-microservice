@@ -273,15 +273,18 @@ func (o *OrderService) Create(ctx context.Context, request *dto.OrderRequest) (*
 		itemNames = append(itemNames, itemData.Name)
 	}
 
+	orderUUID := uuid.New()
 	if err = o.client.GetItem().AdjustStock(ctx, &dto.AdjustItemStockRequest{
-		Action: "deduct",
-		Items:  stockAdjustments,
+		IdempotencyKey: fmt.Sprintf("order:%s:create:deduct", orderUUID),
+		Action:         "deduct",
+		Items:          stockAdjustments,
 	}); err != nil {
 		return nil, err
 	}
 
 	err = o.repository.GetTx().Transaction(func(tx *gorm.DB) error {
 		order, txErr = o.repository.GetOrder().Create(ctx, tx, &models.Order{
+			UUID:   orderUUID,
 			UserID: user.UUID,
 			Amount: totalAmount,
 			Date:   time.Now(),
@@ -315,8 +318,9 @@ func (o *OrderService) Create(ctx context.Context, request *dto.OrderRequest) (*
 		restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
 		if restoreErr := o.client.GetItem().AdjustStock(restoreCtx, &dto.AdjustItemStockRequest{
-			Action: "restore",
-			Items:  stockAdjustments,
+			IdempotencyKey: fmt.Sprintf("order:%s:create-db-failed:restore", orderUUID),
+			Action:         "restore",
+			Items:          stockAdjustments,
 		}); restoreErr != nil {
 			logrus.Errorf("failed to restore item stock after order creation failure: %v", restoreErr)
 		}
@@ -338,19 +342,35 @@ func (o *OrderService) Create(ctx context.Context, request *dto.OrderRequest) (*
 		ItemDetails: paymentItemDetails,
 	})
 	if err != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()
 
-		stockRestored := true
-		if restoreErr := o.client.GetItem().AdjustStock(cleanupCtx, &dto.AdjustItemStockRequest{
-			Action: "restore",
-			Items:  stockAdjustments,
-		}); restoreErr != nil {
-			stockRestored = false
-			logrus.Errorf("failed to restore item stock after payment link creation failure: %v", restoreErr)
-		}
-
 		if txCleanupErr := o.repository.GetTx().Transaction(func(tx *gorm.DB) error {
+			lockedOrder, lockErr := o.repository.GetOrder().FindByUUIDForUpdate(cleanupCtx, tx, order.UUID.String())
+			if lockErr != nil {
+				return lockErr
+			}
+
+			// Do not overwrite an order already transitioned (e.g., paid via Kafka callback during timeout).
+			if lockedOrder.Status != constants.Pending {
+				logrus.Warnf("skipping create cleanup for order %s: status already transitioned to %s",
+					order.UUID, lockedOrder.Status.GetStatusString())
+				return nil
+			}
+
+			stockRestored := lockedOrder.StockRestored
+			if !stockRestored {
+				if restoreErr := o.client.GetItem().AdjustStock(cleanupCtx, &dto.AdjustItemStockRequest{
+					IdempotencyKey: fmt.Sprintf("order:%s:create-payment-failed:restore", order.UUID),
+					Action:         "restore",
+					Items:          stockAdjustments,
+				}); restoreErr != nil {
+					logrus.Errorf("failed to restore item stock after payment link creation failure: %v", restoreErr)
+				} else {
+					stockRestored = true
+				}
+			}
+
 			if updateErr := o.repository.GetOrder().UpdateFields(cleanupCtx, tx, map[string]any{
 				"status":         constants.Expired,
 				"stock_restored": stockRestored,
@@ -359,7 +379,7 @@ func (o *OrderService) Create(ctx context.Context, request *dto.OrderRequest) (*
 			}
 			return o.repository.GetOrderHistory().Create(cleanupCtx, tx, &dto.OrderHistoryRequest{
 				Status:  constants.Expired.GetStatusString(),
-				OrderID: order.ID,
+				OrderID: lockedOrder.ID,
 			})
 		}); txCleanupErr != nil {
 			logrus.Errorf("failed to mark order %s expired after payment creation failure: %v", order.UUID, txCleanupErr)
@@ -368,7 +388,9 @@ func (o *OrderService) Create(ctx context.Context, request *dto.OrderRequest) (*
 		return nil, err
 	}
 
-	if updateErr := o.repository.GetOrder().UpdateFields(ctx, nil, map[string]any{
+	persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer persistCancel()
+	if updateErr := o.repository.GetOrder().UpdateFields(persistCtx, nil, map[string]any{
 		"payment_id": paymentResponse.UUID,
 	}, order.UUID); updateErr != nil {
 		logrus.Errorf("failed to save payment ID %s for order %s: %v", paymentResponse.UUID, order.UUID, updateErr)
@@ -447,27 +469,45 @@ func (o *OrderService) HandlePayment(ctx context.Context, request *dto.PaymentDa
 		return nil
 	}
 
-	var (
-		stockAction string
-		adjustments []dto.ItemStockAdjustment
-	)
-
-	err := o.repository.GetTx().Transaction(func(tx *gorm.DB) error {
+	return o.repository.GetTx().Transaction(func(tx *gorm.DB) error {
 		order, txErr := o.repository.GetOrder().FindByUUIDForUpdate(ctx, tx, request.OrderID.String())
 		if txErr != nil {
 			return txErr
 		}
 
+		adjustStockLocked := func(action, idempotencyKey string) (bool, error) {
+			orderItems, itemErr := o.repository.GetOrderItem().FindByOrderIDWithTx(ctx, tx, order.ID)
+			if itemErr != nil {
+				return false, itemErr
+			}
+			adjustments := buildStockAdjustmentsFromOrderItems(orderItems)
+			if len(adjustments) == 0 {
+				return false, nil
+			}
+
+			stockCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			if err := o.client.GetItem().AdjustStock(stockCtx, &dto.AdjustItemStockRequest{
+				IdempotencyKey: idempotencyKey,
+				Action:         action,
+				Items:          adjustments,
+			}); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
+
 		// Never downgrade a paid order, but finish pending stock re-deduction if a prior retry failed.
 		if order.Status == constants.PaymentSuccess {
 			if status == constants.PaymentSuccess && order.StockRestored {
-				orderItems, itemErr := o.repository.GetOrderItem().FindByOrderIDWithTx(ctx, tx, order.ID)
-				if itemErr != nil {
-					return itemErr
+				adjusted, adjErr := adjustStockLocked("deduct", fmt.Sprintf("order:%s:settlement:deduct", request.OrderID))
+				if adjErr != nil {
+					return adjErr
 				}
-				adjustments = buildStockAdjustmentsFromOrderItems(orderItems)
-				if len(adjustments) > 0 {
-					stockAction = "deduct"
+				if adjusted {
+					return o.repository.GetOrder().UpdateFields(ctx, tx, map[string]any{
+						"stock_restored": false,
+					}, request.OrderID)
 				}
 			}
 			return nil
@@ -476,77 +516,67 @@ func (o *OrderService) HandlePayment(ctx context.Context, request *dto.PaymentDa
 		// Expired orders only transition on a late settlement, or retry unfinished stock restore.
 		if order.Status == constants.Expired && status != constants.PaymentSuccess {
 			if status == constants.Expired && !order.StockRestored {
-				orderItems, itemErr := o.repository.GetOrderItem().FindByOrderIDWithTx(ctx, tx, order.ID)
-				if itemErr != nil {
-					return itemErr
+				adjusted, adjErr := adjustStockLocked("restore", fmt.Sprintf("order:%s:expire:restore", request.OrderID))
+				if adjErr != nil {
+					return adjErr
 				}
-				adjustments = buildStockAdjustmentsFromOrderItems(orderItems)
-				if len(adjustments) > 0 {
-					stockAction = "restore"
+				if adjusted {
+					return o.repository.GetOrder().UpdateFields(ctx, tx, map[string]any{
+						"stock_restored": true,
+					}, request.OrderID)
 				}
 			}
 			return nil
 		}
 
 		statusChanged := order.Status != status
+		stockRestored := order.StockRestored
 
 		if status == constants.Expired && !order.StockRestored {
-			orderItems, itemErr := o.repository.GetOrderItem().FindByOrderIDWithTx(ctx, tx, order.ID)
-			if itemErr != nil {
-				return itemErr
+			adjusted, adjErr := adjustStockLocked("restore", fmt.Sprintf("order:%s:expire:restore", request.OrderID))
+			if adjErr != nil {
+				return adjErr
 			}
-			adjustments = buildStockAdjustmentsFromOrderItems(orderItems)
-			if len(adjustments) > 0 {
-				stockAction = "restore"
+			if adjusted {
+				stockRestored = true
 			}
 		} else if status == constants.PaymentSuccess && order.StockRestored {
-			orderItems, itemErr := o.repository.GetOrderItem().FindByOrderIDWithTx(ctx, tx, order.ID)
-			if itemErr != nil {
-				return itemErr
+			adjusted, adjErr := adjustStockLocked("deduct", fmt.Sprintf("order:%s:settlement:deduct", request.OrderID))
+			if adjErr != nil {
+				logrus.Errorf("late settlement stock re-deduction failed for order %s (manual reconciliation required): %v",
+					request.OrderID, adjErr)
+				return adjErr
 			}
-			adjustments = buildStockAdjustmentsFromOrderItems(orderItems)
-			if len(adjustments) > 0 {
-				stockAction = "deduct"
+			if adjusted {
+				stockRestored = false
 			}
 		}
 
-		txErr = o.repository.GetOrder().Update(ctx, tx, body, request.OrderID)
-		if txErr != nil {
+		fields := map[string]any{
+			"status":         body.Status,
+			"is_paid":        body.IsPaid,
+			"stock_restored": stockRestored,
+		}
+		if body.PaymentID != uuid.Nil {
+			fields["payment_id"] = body.PaymentID
+		}
+		if body.PaidAt != nil {
+			fields["paid_at"] = body.PaidAt
+		}
+
+		if txErr = o.repository.GetOrder().UpdateFields(ctx, tx, fields, request.OrderID); txErr != nil {
 			return txErr
 		}
 
 		if statusChanged {
-			txErr = o.repository.GetOrderHistory().Create(ctx, tx, &dto.OrderHistoryRequest{
+			if txErr = o.repository.GetOrderHistory().Create(ctx, tx, &dto.OrderHistoryRequest{
 				Status:  status.GetStatusString(),
 				OrderID: order.ID,
-			})
-			if txErr != nil {
+			}); txErr != nil {
 				return txErr
 			}
 		}
 
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-
-	if stockAction != "" && len(adjustments) > 0 {
-		if err := o.client.GetItem().AdjustStock(ctx, &dto.AdjustItemStockRequest{
-			Action: stockAction,
-			Items:  adjustments,
-		}); err != nil {
-			return err
-		}
-
-		restoredFlag := stockAction == "restore"
-		if err := o.repository.GetOrder().UpdateFields(ctx, nil, map[string]any{
-			"stock_restored": restoredFlag,
-		}, request.OrderID); err != nil {
-			logrus.Errorf("failed to update stock_restored=%v for order %s: %v", restoredFlag, request.OrderID, err)
-			return err
-		}
-	}
-
-	return nil
 }

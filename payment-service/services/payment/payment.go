@@ -68,9 +68,9 @@ func statusString(status *constants.PaymentStatus) constants.PaymentStatusString
 	return status.GetStatusString()
 }
 
-func normalizeWebhookStatus(req *dto.Webhook) (constants.PaymentStatus, constants.PaymentStatusString, bool) {
-	rawStatus := constants.PaymentStatusString(strings.ToLower(strings.TrimSpace(string(req.TransactionStatus))))
-	fraudStatus := strings.ToLower(strings.TrimSpace(req.FraudStatus))
+func normalizeTransactionStatus(transactionStatus, fraudStatusRaw string) (constants.PaymentStatus, constants.PaymentStatusString, bool) {
+	rawStatus := constants.PaymentStatusString(strings.ToLower(strings.TrimSpace(transactionStatus)))
+	fraudStatus := strings.ToLower(strings.TrimSpace(fraudStatusRaw))
 
 	switch rawStatus {
 	case constants.PendingString:
@@ -93,6 +93,46 @@ func normalizeWebhookStatus(req *dto.Webhook) (constants.PaymentStatus, constant
 	default:
 		return 0, "", false
 	}
+}
+
+func validateStatusCodeConsistency(statusCodeRaw, transactionStatus, fraudStatusRaw string) bool {
+	statusCode := strings.TrimSpace(statusCodeRaw)
+	rawStatus := constants.PaymentStatusString(strings.ToLower(strings.TrimSpace(transactionStatus)))
+	fraudStatus := strings.ToLower(strings.TrimSpace(fraudStatusRaw))
+
+	switch rawStatus {
+	case constants.SettlementString:
+		return statusCode == "200"
+	case "capture":
+		switch fraudStatus {
+		case "", "accept":
+			return statusCode == "200"
+		case "challenge":
+			return statusCode == "200" || statusCode == "201"
+		case "deny":
+			return statusCode == "202"
+		default:
+			return false
+		}
+	case constants.PendingString:
+		return statusCode == "201"
+	case constants.ExpireString:
+		return statusCode == "407" || statusCode == "202"
+	case "cancel":
+		return statusCode == "200" || statusCode == "202"
+	case "deny", "failure":
+		return statusCode == "202"
+	default:
+		return false
+	}
+}
+
+func parsePositiveAmount(raw string) (float64, bool) {
+	val, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+	if err != nil || math.IsNaN(val) || math.IsInf(val, 0) || val <= 0 {
+		return 0, false
+	}
+	return val, true
 }
 
 func (p *PaymentService) verifyMidtransSignature(req *dto.Webhook) error {
@@ -433,14 +473,59 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 	}
 	orderIDStr := orderUUID.String()
 
-	status, normalizedStatusStr, ok := normalizeWebhookStatus(req)
-	if !ok {
+	if _, _, ok := normalizeTransactionStatus(string(req.TransactionStatus), req.FraudStatus); !ok {
+		return errPayment.ErrInvalidPaymentStatus
+	}
+	if !validateStatusCodeConsistency(req.StatusCode, string(req.TransactionStatus), req.FraudStatus) {
+		logrus.Warnf("Midtrans webhook status_code %q inconsistent with transaction_status %q (fraud_status %q) for order %s",
+			req.StatusCode, req.TransactionStatus, req.FraudStatus, orderIDStr)
 		return errPayment.ErrInvalidPaymentStatus
 	}
 
-	grossAmount, err := strconv.ParseFloat(strings.TrimSpace(req.GrossAmount), 64)
-	if err != nil {
+	reqGrossAmount, ok := parsePositiveAmount(req.GrossAmount)
+	if !ok {
 		return errPayment.ErrAmountMismatch
+	}
+
+	// Verify authoritative transaction state directly with Midtrans Core API because
+	// Midtrans webhook signatures do not cover transaction_status or fraud_status.
+	txStatus, err := p.midtrans.CheckTransaction(orderIDStr)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(txStatus.OrderID) != orderIDStr {
+		return errPayment.ErrInvalidSignature
+	}
+
+	status, normalizedStatusStr, ok := normalizeTransactionStatus(txStatus.TransactionStatus, txStatus.FraudStatus)
+	if !ok || !validateStatusCodeConsistency(txStatus.StatusCode, txStatus.TransactionStatus, txStatus.FraudStatus) {
+		logrus.Warnf("Midtrans authoritative status invalid for order %s: status_code=%q transaction_status=%q fraud_status=%q",
+			orderIDStr, txStatus.StatusCode, txStatus.TransactionStatus, txStatus.FraudStatus)
+		return errPayment.ErrInvalidPaymentStatus
+	}
+
+	grossAmount, ok := parsePositiveAmount(txStatus.GrossAmount)
+	if !ok || math.Abs(grossAmount-reqGrossAmount) > 0.01 {
+		return errPayment.ErrAmountMismatch
+	}
+
+	effectiveTransactionID := strings.TrimSpace(txStatus.TransactionID)
+	if effectiveTransactionID == "" {
+		effectiveTransactionID = strings.TrimSpace(req.TransactionID)
+	}
+	effectiveSettlementTime := strings.TrimSpace(txStatus.SettlementTime)
+	if effectiveSettlementTime == "" {
+		effectiveSettlementTime = strings.TrimSpace(req.SettlementTime)
+	}
+	effectivePaymentType := strings.TrimSpace(txStatus.PaymentType)
+	if effectivePaymentType == "" {
+		effectivePaymentType = strings.TrimSpace(req.PaymentType)
+	}
+	var effectiveAcquirer *string
+	if acq := strings.TrimSpace(txStatus.Acquirer); acq != "" {
+		effectiveAcquirer = &acq
+	} else {
+		effectiveAcquirer = req.Acquirer
 	}
 
 	var (
@@ -478,17 +563,31 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 			if existingPayment.PaidAt != nil {
 				paidAt = existingPayment.PaidAt
 			} else {
-				settledAt := parseSettlementTime(req.SettlementTime)
+				settledAt := parseSettlementTime(effectiveSettlementTime)
 				paidAt = &settledAt
 			}
 		}
 
 		var transactionID, vaNumber, bank *string
-		if req.TransactionID != "" {
-			txID := req.TransactionID
+		if effectiveTransactionID != "" {
+			txID := effectiveTransactionID
 			transactionID = &txID
 		}
-		if len(req.VANumbers) > 0 {
+		if len(txStatus.VaNumbers) > 0 {
+			if txStatus.VaNumbers[0].VANumber != "" {
+				va := txStatus.VaNumbers[0].VANumber
+				vaNumber = &va
+			}
+			if txStatus.VaNumbers[0].Bank != "" {
+				b := txStatus.VaNumbers[0].Bank
+				bank = &b
+			}
+		} else if txStatus.PermataVaNumber != "" {
+			va := txStatus.PermataVaNumber
+			vaNumber = &va
+			b := "permata"
+			bank = &b
+		} else if len(req.VANumbers) > 0 {
 			if req.VANumbers[0].VaNumber != "" {
 				va := req.VANumbers[0].VaNumber
 				vaNumber = &va
@@ -505,7 +604,7 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 			PaidAt:        paidAt,
 			VANumber:      vaNumber,
 			Bank:          bank,
-			Acquirer:      req.Acquirer,
+			Acquirer:      effectiveAcquirer,
 		})
 		if txErr != nil {
 			return txErr
@@ -539,7 +638,7 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 	}
 
 	if needInvoice && paidAt != nil {
-		p.generateAndStoreInvoice(ctx, orderIDStr, req.PaymentType, paymentAfterUpdate, paidAt)
+		p.generateAndStoreInvoice(ctx, orderIDStr, effectivePaymentType, paymentAfterUpdate, paidAt)
 	}
 
 	err = p.produceToKafka(normalizedStatusStr, paymentAfterUpdate, paidAt)

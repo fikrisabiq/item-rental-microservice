@@ -6,6 +6,7 @@ type ItemStockAdjustment struct {
 }
 
 type AdjustItemStockRequest struct {
-	Action string                `json:"action"`
-	Items  []ItemStockAdjustment `json:"items"`
+	IdempotencyKey string                `json:"idempotencyKey,omitempty"`
+	Action         string                `json:"action"`
+	Items          []ItemStockAdjustment `json:"items"`
 }

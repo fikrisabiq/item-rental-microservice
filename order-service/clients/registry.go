@@ -38,6 +38,7 @@ func NewClientRegistry() IClientRegistry {
 			config.NewClientConfig(
 				config.WithBaseURL(configApp.Config.InternalService.Item.Host),
 				config.WithSignatureKey(configApp.Config.InternalService.Item.SignatureKey),
+				config.WithInternalSignatureKey(configApp.Config.InternalService.Item.InternalSignatureKey),
 			),
 		),
 	}

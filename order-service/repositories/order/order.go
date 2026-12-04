@@ -214,8 +214,13 @@ func (o *OrderRepository) Create(
 		return nil, err
 	}
 
+	orderUUID := param.UUID
+	if orderUUID == uuid.Nil {
+		orderUUID = uuid.New()
+	}
+
 	order := &models.Order{
-		UUID:   uuid.New(),
+		UUID:   orderUUID,
 		Code:   *code,
 		UserID: param.UserID,
 		Amount: param.Amount,

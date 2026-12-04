@@ -449,7 +449,8 @@ func (i *ItemService) AdjustStock(ctx context.Context, request *dto.AdjustItemSt
 		quantities[parsed.String()] += entry.Quantity
 	}
 
-	return i.repository.GetItem().AdjustStockBatch(ctx, action, quantities)
+	idempotencyKey := strings.TrimSpace(request.IdempotencyKey)
+	return i.repository.GetItem().AdjustStockBatch(ctx, idempotencyKey, action, quantities)
 }
 
 func (i *ItemService) Delete(ctx context.Context, itemUUID string) error {

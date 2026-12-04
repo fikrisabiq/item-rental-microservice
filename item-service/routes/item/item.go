@@ -40,8 +40,8 @@ func (r *ItemRoute) Run() {
 		middlewares.CheckRole([]string{constants.Admin, constants.Customer}, r.client),
 		r.controller.GetItem().GetAllWithPagination,
 	)
-	group.PATCH("/status", middlewares.AuthenticateWithoutToken(), r.controller.GetItem().UpdateStatus)
-	group.PATCH("/stock", middlewares.AuthenticateWithoutToken(), r.controller.GetItem().AdjustStock)
+	group.PATCH("/status", middlewares.AuthenticateInternal(), r.controller.GetItem().UpdateStatus)
+	group.PATCH("/stock", middlewares.AuthenticateInternal(), r.controller.GetItem().AdjustStock)
 	group.GET("/:uuid", middlewares.AuthenticateWithoutToken(), r.controller.GetItem().GetByUUID)
 	group.POST(
 		"",

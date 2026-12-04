@@ -11,16 +11,18 @@ import (
 var Config AppConfig
 
 type AppConfig struct {
-	Port                  int             `json:"port"`
-	AppName               string          `json:"appName"`
-	AppEnv                string          `json:"appEnv"`
-	SignatureKey          string          `json:"signatureKey"`
-	AllowedOrigins        []string        `json:"allowedOrigins"`
-	Database              Database        `json:"database"`
-	RateLimiterMaxRequest float64         `json:"rateLimiterMaxRequest"`
-	RateLimiterTimeSecond int             `json:"rateLimiterTimeSecond"`
-	InternalService       InternalService `json:"internalService"`
-	R2                    CloudflareR2    `json:"r2"`
+	Port                    int             `json:"port"`
+	AppName                 string          `json:"appName"`
+	AppEnv                  string          `json:"appEnv"`
+	SignatureKey            string          `json:"signatureKey"`
+	InternalSignatureKey    string          `json:"internalSignatureKey"`
+	InternalAllowedServices []string        `json:"internalAllowedServices"`
+	AllowedOrigins          []string        `json:"allowedOrigins"`
+	Database                Database        `json:"database"`
+	RateLimiterMaxRequest   float64         `json:"rateLimiterMaxRequest"`
+	RateLimiterTimeSecond   int             `json:"rateLimiterTimeSecond"`
+	InternalService         InternalService `json:"internalService"`
+	R2                      CloudflareR2    `json:"r2"`
 }
 
 type Database struct {

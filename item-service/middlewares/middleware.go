@@ -2,6 +2,7 @@ package middlewares
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -101,7 +102,50 @@ func validateAPIKey(c *gin.Context) error {
 	hash.Write([]byte(validateKey))
 	resultHash := hex.EncodeToString(hash.Sum(nil))
 
-	if subtle.ConstantTimeCompare([]byte(apiKey), []byte(resultHash)) != 1 {
+	if subtle.ConstantTimeCompare([]byte(strings.ToLower(apiKey)), []byte(resultHash)) != 1 {
+		return errConstant.ErrUnauthorized
+	}
+	return nil
+}
+
+func isAllowedInternalService(serviceName string) bool {
+	for _, allowed := range config.Config.InternalAllowedServices {
+		if strings.EqualFold(strings.TrimSpace(allowed), serviceName) {
+			return true
+		}
+	}
+	return false
+}
+
+func validateInternalAPIKey(c *gin.Context) error {
+	apiKey := strings.ToLower(strings.TrimSpace(c.GetHeader(constants.XApiKey)))
+	requestAt := strings.TrimSpace(c.GetHeader(constants.XRequestAt))
+	serviceName := strings.TrimSpace(c.GetHeader(constants.XServiceName))
+	internalKey := config.Config.InternalSignatureKey
+
+	if internalKey == "" || apiKey == "" || requestAt == "" || serviceName == "" {
+		return errConstant.ErrUnauthorized
+	}
+
+	if !isAllowedInternalService(serviceName) {
+		return errConstant.ErrForbidden
+	}
+
+	reqUnix, err := strconv.ParseInt(requestAt, 10, 64)
+	if err != nil {
+		return errConstant.ErrUnauthorized
+	}
+	reqTime := time.Unix(reqUnix, 0)
+	if diff := time.Since(reqTime); diff > apiKeyTimestampSkew || diff < -apiKeyTimestampSkew {
+		return errConstant.ErrUnauthorized
+	}
+
+	payload := fmt.Sprintf("%s\n%s\n%s\n%s", serviceName, c.Request.Method, c.Request.URL.Path, requestAt)
+	mac := hmac.New(sha256.New, []byte(internalKey))
+	mac.Write([]byte(payload))
+	expected := hex.EncodeToString(mac.Sum(nil))
+
+	if subtle.ConstantTimeCompare([]byte(apiKey), []byte(expected)) != 1 {
 		return errConstant.ErrUnauthorized
 	}
 	return nil
@@ -160,6 +204,20 @@ func Authenticate() gin.HandlerFunc {
 func AuthenticateWithoutToken() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if err := validateAPIKey(c); err != nil {
+			responseUnauthorized(c, err.Error())
+			return
+		}
+		c.Next()
+	}
+}
+
+func AuthenticateInternal() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if err := validateInternalAPIKey(c); err != nil {
+			if err == errConstant.ErrForbidden {
+				responseForbidden(c, err.Error())
+				return
+			}
 			responseUnauthorized(c, err.Error())
 			return
 		}

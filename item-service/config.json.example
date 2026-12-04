@@ -3,6 +3,10 @@
   "appName": "item-service",
   "appEnv": "local",
   "signatureKey": "",
+  "internalSignatureKey": "",
+  "internalAllowedServices": [
+    "order-service"
+  ],
   "allowedOrigins": [
     "http://localhost:3000"
   ],

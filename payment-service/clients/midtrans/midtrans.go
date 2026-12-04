@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/midtrans/midtrans-go"
+	"github.com/midtrans/midtrans-go/coreapi"
 	"github.com/midtrans/midtrans-go/snap"
 	"github.com/sirupsen/logrus"
 	errConstant "payment-service/constants/error/payment"
@@ -19,6 +20,7 @@ type MidtransClient struct {
 
 type IMidtransClient interface {
 	CreatePaymentLink(request *dto.PaymentRequest) (*MidtransData, error)
+	CheckTransaction(orderID string) (*coreapi.TransactionStatusResponse, error)
 }
 
 func NewMidtransClient(serverKey string, isProduction bool) IMidtransClient {
@@ -103,4 +105,31 @@ func (c *MidtransClient) CreatePaymentLink(request *dto.PaymentRequest) (*Midtra
 		RedirectURL: response.RedirectURL,
 		Token:       response.Token,
 	}, nil
+}
+
+func (c *MidtransClient) CheckTransaction(orderID string) (*coreapi.TransactionStatusResponse, error) {
+	if c.ServerKey == "" {
+		return nil, errors.New("midtrans server key is not configured")
+	}
+	if orderID == "" {
+		return nil, errors.New("order ID is required")
+	}
+
+	env := midtrans.Sandbox
+	if c.IsProduction {
+		env = midtrans.Production
+	}
+
+	var coreClient coreapi.Client
+	coreClient.New(c.ServerKey, env)
+
+	response, midtransErr := coreClient.CheckTransaction(orderID)
+	if midtransErr != nil {
+		logrus.Errorf("Error checking Midtrans transaction %s: %v", orderID, midtransErr)
+		return nil, midtransErr
+	}
+	if response == nil {
+		return nil, errors.New("empty status response from midtrans")
+	}
+	return response, nil
 }

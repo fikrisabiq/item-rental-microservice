@@ -40,8 +40,9 @@ type ItemStockAdjustment struct {
 }
 
 type AdjustItemStockRequest struct {
-	Action string                `json:"action" validate:"required,oneof=deduct restore"`
-	Items  []ItemStockAdjustment `json:"items" validate:"required,min=1,dive"`
+	IdempotencyKey string                `json:"idempotencyKey,omitempty" validate:"omitempty,max=128"`
+	Action         string                `json:"action" validate:"required,oneof=deduct restore"`
+	Items          []ItemStockAdjustment `json:"items" validate:"required,min=1,dive"`
 }
 
 type ItemCategorySummary struct {

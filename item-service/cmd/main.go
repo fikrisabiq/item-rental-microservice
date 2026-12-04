@@ -50,6 +50,7 @@ var command = &cobra.Command{
 		err = db.AutoMigrate(
 			&models.Category{},
 			&models.Item{},
+			&models.StockAdjustmentLog{},
 		)
 		if err != nil {
 			panic(err)

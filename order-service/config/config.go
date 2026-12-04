@@ -47,8 +47,9 @@ type User struct {
 }
 
 type Item struct {
-	Host         string `json:"host"`
-	SignatureKey string `json:"signatureKey"`
+	Host                 string `json:"host"`
+	SignatureKey         string `json:"signatureKey"`
+	InternalSignatureKey string `json:"internalSignatureKey"`
 }
 
 type Payment struct {

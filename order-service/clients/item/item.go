@@ -3,7 +3,11 @@ package clients
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -50,6 +54,35 @@ func (i *ItemClient) setHeaders(ctx context.Context, req *http.Request) {
 	if token, ok := ctx.Value(constants.Token).(string); ok && token != "" {
 		req.Header.Set(constants.Authorization, fmt.Sprintf("Bearer %s", token))
 	}
+}
+
+func (i *ItemClient) setInternalHeaders(ctx context.Context, req *http.Request) error {
+	internalKey := i.client.InternalSignatureKey()
+	if internalKey == "" {
+		return errors.New("item service internal signature key is not configured")
+	}
+
+	unixTime := fmt.Sprintf("%d", time.Now().Unix())
+	payload := fmt.Sprintf("%s\n%s\n%s\n%s",
+		configApp.Config.AppName,
+		req.Method,
+		req.URL.Path,
+		unixTime,
+	)
+	mac := hmac.New(sha256.New, []byte(internalKey))
+	mac.Write([]byte(payload))
+	apiKey := hex.EncodeToString(mac.Sum(nil))
+
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set(constants.XServiceName, configApp.Config.AppName)
+	req.Header.Set(constants.XApiKey, apiKey)
+	req.Header.Set(constants.XRequestAt, unixTime)
+
+	if token, ok := ctx.Value(constants.Token).(string); ok && token != "" {
+		req.Header.Set(constants.Authorization, fmt.Sprintf("Bearer %s", token))
+	}
+	return nil
 }
 
 func (i *ItemClient) GetItemByUUID(ctx context.Context, itemUUID uuid.UUID) (*ItemData, error) {
@@ -113,7 +146,9 @@ func (i *ItemClient) AdjustStock(ctx context.Context, request *dto.AdjustItemSto
 	if err != nil {
 		return err
 	}
-	i.setHeaders(ctx, req)
+	if err = i.setInternalHeaders(ctx, req); err != nil {
+		return err
+	}
 
 	resp, err := i.client.Client().Do(req)
 	if err != nil {

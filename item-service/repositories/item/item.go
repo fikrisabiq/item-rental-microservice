@@ -29,7 +29,7 @@ type IItemRepository interface {
 	Create(context.Context, *models.Item) (*models.Item, error)
 	Update(context.Context, string, *models.Item) (*models.Item, error)
 	UpdateStatusBatch(context.Context, constants.ItemStatus, []string) error
-	AdjustStockBatch(context.Context, string, map[string]int) error
+	AdjustStockBatch(context.Context, string, string, map[string]int) error
 	Delete(context.Context, string) error
 }
 
@@ -232,6 +232,7 @@ func (i *ItemRepository) UpdateStatusBatch(
 
 func (i *ItemRepository) AdjustStockBatch(
 	ctx context.Context,
+	idempotencyKey string,
 	action string,
 	quantities map[string]int,
 ) error {
@@ -241,6 +242,22 @@ func (i *ItemRepository) AdjustStockBatch(
 	}
 
 	return i.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if idempotencyKey != "" {
+			res := tx.Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "idempotency_key"}},
+				DoNothing: true,
+			}).Create(&models.StockAdjustmentLog{
+				IdempotencyKey: idempotencyKey,
+				Action:         action,
+			})
+			if res.Error != nil {
+				return errWrap.WrapError(errConstant.ErrSQLError)
+			}
+			if res.RowsAffected == 0 {
+				return nil
+			}
+		}
+
 		var items []models.Item
 		if err := tx.
 			Clauses(clause.Locking{Strength: "UPDATE"}).

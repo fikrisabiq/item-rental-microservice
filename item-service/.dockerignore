@@ -1,0 +1,13 @@
+.git
+.gitignore
+.env
+.env.*
+config.json
+config.json.example
+item-service
+tmp/
+bin/
+*.log
+README.md
+Jenkinsfile
+docker-compose.yaml
