@@ -59,11 +59,14 @@ func (c *MidtransClient) CreatePaymentLink(request *dto.PaymentRequest) (*Midtra
 		isProduction = midtrans.Production
 	}
 
+	var grossAmt int64
 	items := make([]midtrans.ItemDetails, 0, len(request.ItemDetails))
 	for _, item := range request.ItemDetails {
+		unitPrice := int64(math.Round(item.Amount))
+		grossAmt += unitPrice * int64(item.Quantity)
 		items = append(items, midtrans.ItemDetails{
 			ID:    item.ID,
-			Price: int64(math.Round(item.Amount)),
+			Price: unitPrice,
 			Qty:   int32(item.Quantity),
 			Name:  item.Name,
 		})
@@ -73,7 +76,7 @@ func (c *MidtransClient) CreatePaymentLink(request *dto.PaymentRequest) (*Midtra
 	req := &snap.Request{
 		TransactionDetails: midtrans.TransactionDetails{
 			OrderID:  request.OrderID,
-			GrossAmt: int64(math.Round(request.Amount)),
+			GrossAmt: grossAmt,
 		},
 		CustomerDetail: &midtrans.CustomerDetails{
 			FName: request.CustomerDetail.Name,

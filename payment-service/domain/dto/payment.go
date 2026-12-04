@@ -8,6 +8,7 @@ import (
 
 type PaymentRequest struct {
 	PaymentLink    string          `json:"-"`
+	UserID         *uuid.UUID      `json:"-"`
 	OrderID        string          `json:"orderID" validate:"required,uuid"`
 	ExpiredAt      time.Time       `json:"expiredAt" validate:"required"`
 	Amount         float64         `json:"amount" validate:"required,gt=0"`
@@ -75,7 +76,7 @@ type Webhook struct {
 	SettlementTime    string                        `json:"settlement_time"`
 	PaymentType       string                        `json:"payment_type"`
 	PaymentAmount     []PaymentAmount               `json:"payment_amount"`
-	OrderID           uuid.UUID                     `json:"order_id"`
+	OrderID           string                        `json:"order_id"`
 	MerchantID        string                        `json:"merchant_id"`
 	GrossAmount       string                        `json:"gross_amount"`
 	FraudStatus       string                        `json:"fraud_status"`

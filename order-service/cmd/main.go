@@ -3,12 +3,6 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"github.com/IBM/sarama"
-	"github.com/didip/tollbooth"
-	"github.com/didip/tollbooth/limiter"
-	"github.com/gin-gonic/gin"
-	"github.com/sirupsen/logrus"
-	"github.com/spf13/cobra"
 	"net/http"
 	"order-service/clients"
 	"order-service/common/response"
@@ -24,14 +18,25 @@ import (
 	"order-service/services"
 	"os"
 	"os/signal"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
+
+	"github.com/IBM/sarama"
+	"github.com/didip/tollbooth"
+	"github.com/didip/tollbooth/limiter"
+	"github.com/gin-gonic/gin"
+	"github.com/joho/godotenv"
+	"github.com/sirupsen/logrus"
+	"github.com/spf13/cobra"
 )
 
 var command = &cobra.Command{
 	Use:   "serve",
 	Short: "Start the server",
 	Run: func(c *cobra.Command, args []string) {
+		_ = godotenv.Load()
 		config.Init()
 		db, err := config.InitDatabase()
 		if err != nil {
@@ -70,7 +75,12 @@ var command = &cobra.Command{
 			}
 		}()
 
-		go serveKafkaConsumer(ctx, service)
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			serveKafkaConsumer(ctx, service)
+		}()
 
 		signals := make(chan os.Signal, 1)
 		signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
@@ -83,10 +93,21 @@ var command = &cobra.Command{
 		}
 
 		cancel()
-		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer shutdownCancel()
 		if shutdownErr := httpServer.Shutdown(shutdownCtx); shutdownErr != nil {
 			logrus.Errorf("failed to shutdown http server gracefully: %v", shutdownErr)
+		}
+
+		kafkaDone := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(kafkaDone)
+		}()
+		select {
+		case <-kafkaDone:
+		case <-time.After(10 * time.Second):
+			logrus.Warn("timed out waiting for kafka consumer to stop")
 		}
 	},
 }
@@ -100,6 +121,15 @@ func Run() {
 func buildHttpServer(controller controllers.IControllerRegistry, client clients.IClientRegistry) *http.Server {
 	router := gin.Default()
 	router.Use(middlewares.HandlePanic())
+	router.Use(corsMiddleware(config.Config.AllowedOrigins))
+
+	lmt := tollbooth.NewLimiter(
+		config.Config.RateLimiterMaxRequest,
+		&limiter.ExpirableOptions{
+			DefaultExpirationTTL: time.Duration(config.Config.RateLimiterTimeSecond) * time.Second,
+		})
+	router.Use(middlewares.RateLimiter(lmt))
+
 	router.NoRoute(func(c *gin.Context) {
 		c.JSON(http.StatusNotFound, response.Response{
 			Status:  constants.Error,
@@ -112,28 +142,22 @@ func buildHttpServer(controller controllers.IControllerRegistry, client clients.
 			Message: "Welcome to Order Service",
 		})
 	})
-	router.Use(corsMiddleware(config.Config.AllowedOrigins))
-
-	lmt := tollbooth.NewLimiter(
-		config.Config.RateLimiterMaxRequest,
-		&limiter.ExpirableOptions{
-			DefaultExpirationTTL: time.Duration(config.Config.RateLimiterTimeSecond) * time.Second,
-		})
-	router.Use(middlewares.RateLimiter(lmt))
 
 	group := router.Group("/api/v1")
 	route := routes.NewRouteRegistry(group, controller, client)
 	route.Serve()
 
 	return &http.Server{
-		Addr:    fmt.Sprintf(":%d", config.Config.Port),
-		Handler: router,
+		Addr:              fmt.Sprintf(":%d", config.Config.Port),
+		Handler:           router,
+		ReadHeaderTimeout: 10 * time.Second,
 	}
 }
 
 func corsMiddleware(allowedOrigins []string) gin.HandlerFunc {
 	allowed := make(map[string]struct{}, len(allowedOrigins))
 	for _, origin := range allowedOrigins {
+		origin = strings.TrimSpace(origin)
 		if origin != "" && origin != "*" {
 			allowed[origin] = struct{}{}
 		}
@@ -167,6 +191,12 @@ func serveKafkaConsumer(ctx context.Context, service services.IServiceRegistry) 
 	}
 
 	kafkaConsumerConfig := sarama.NewConfig()
+	if config.Config.Kafka.TimeoutInMS > 0 {
+		timeout := time.Duration(config.Config.Kafka.TimeoutInMS) * time.Millisecond
+		kafkaConsumerConfig.Net.DialTimeout = timeout
+		kafkaConsumerConfig.Net.ReadTimeout = timeout
+		kafkaConsumerConfig.Net.WriteTimeout = timeout
+	}
 	if config.Config.Kafka.MaxWaitTimeInMs > 0 {
 		kafkaConsumerConfig.Consumer.MaxWaitTime = time.Duration(config.Config.Kafka.MaxWaitTimeInMs) * time.Millisecond
 	}

@@ -9,10 +9,10 @@ import (
 )
 
 type Response struct {
-	Status  string      `json:"status"`
-	Message any         `json:"message"`
-	Data    interface{} `json:"data"`
-	Token   *string     `json:"token,omitempty"`
+	Status  string  `json:"status"`
+	Message string  `json:"message"`
+	Data    any     `json:"data"`
+	Token   *string `json:"token,omitempty"`
 }
 
 type ParamHTTPResp struct {
@@ -20,7 +20,7 @@ type ParamHTTPResp struct {
 	Err     error
 	Message *string
 	Gin     *gin.Context
-	Data    interface{}
+	Data    any
 	Token   *string
 }
 
@@ -55,5 +55,4 @@ func HttpResponse(param ParamHTTPResp) {
 		Message: message,
 		Data:    param.Data,
 	})
-	return
 }

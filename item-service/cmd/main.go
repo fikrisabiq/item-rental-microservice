@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"item-service/clients"
 	"item-service/common/r2"
@@ -14,12 +16,17 @@ import (
 	"item-service/routes"
 	"item-service/services"
 	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/didip/tollbooth"
 	"github.com/didip/tollbooth/limiter"
 	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
+	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 )
 
@@ -56,18 +63,6 @@ var command = &cobra.Command{
 
 		router := gin.Default()
 		router.Use(middlewares.HandlePanic())
-		router.NoRoute(func(c *gin.Context) {
-			c.JSON(http.StatusNotFound, response.Response{
-				Status:  constants.Error,
-				Message: fmt.Sprintf("Path %s", http.StatusText(http.StatusNotFound)),
-			})
-		})
-		router.GET("/", func(c *gin.Context) {
-			c.JSON(http.StatusOK, response.Response{
-				Status:  constants.Success,
-				Message: "Welcome to Item Rental Service",
-			})
-		})
 		router.Use(corsMiddleware(config.Config.AllowedOrigins))
 
 		lmt := tollbooth.NewLimiter(
@@ -77,13 +72,53 @@ var command = &cobra.Command{
 			})
 		router.Use(middlewares.RateLimiter(lmt))
 
+		router.NoRoute(func(c *gin.Context) {
+			c.JSON(http.StatusNotFound, response.Response{
+				Status:  constants.Error,
+				Message: fmt.Sprintf("Path %s", http.StatusText(http.StatusNotFound)),
+			})
+		})
+		router.GET("/", func(c *gin.Context) {
+			c.JSON(http.StatusOK, response.Response{
+				Status:  constants.Success,
+				Message: "Welcome to Item Service",
+			})
+		})
+
 		group := router.Group("/api/v1")
 		route := routes.NewRouteRegistry(controller, group, client)
 		route.Serve()
 
-		port := fmt.Sprintf(":%d", config.Config.Port)
-		if err := router.Run(port); err != nil {
-			panic(err)
+		httpServer := &http.Server{
+			Addr:              fmt.Sprintf(":%d", config.Config.Port),
+			Handler:           router,
+			ReadHeaderTimeout: 10 * time.Second,
+		}
+
+		serverErr := make(chan error, 1)
+		go func() {
+			logrus.Infof("starting item-service on %s", httpServer.Addr)
+			if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				serverErr <- err
+			}
+			close(serverErr)
+		}()
+
+		quit := make(chan os.Signal, 1)
+		signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
+
+		select {
+		case err := <-serverErr:
+			if err != nil {
+				panic(err)
+			}
+		case sig := <-quit:
+			logrus.Infof("received signal %s, shutting down gracefully", sig.String())
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			if err := httpServer.Shutdown(shutdownCtx); err != nil {
+				logrus.Errorf("http server shutdown error: %v", err)
+			}
 		}
 	},
 }
@@ -111,7 +146,8 @@ func initR2() r2.IR2Client {
 func corsMiddleware(allowedOrigins []string) gin.HandlerFunc {
 	allowedSet := make(map[string]struct{}, len(allowedOrigins))
 	for _, origin := range allowedOrigins {
-		if origin != "" {
+		origin = strings.TrimSpace(origin)
+		if origin != "" && origin != "*" {
 			allowedSet[origin] = struct{}{}
 		}
 	}

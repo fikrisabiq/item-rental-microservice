@@ -28,6 +28,12 @@ func RunUserSeeder(db *gorm.DB) {
 		logrus.Errorf("failed to hash seed admin password: %v", err)
 		panic(err)
 	}
+	var adminRole models.Role
+	if err := db.Where("code = ?", constants.AdminRoleCode).First(&adminRole).Error; err != nil {
+		logrus.Errorf("failed to find admin role: %v", err)
+		panic(err)
+	}
+
 	user := models.User{
 		UUID:        uuid.New(),
 		Name:        "Administrator",
@@ -35,7 +41,7 @@ func RunUserSeeder(db *gorm.DB) {
 		Password:    string(password),
 		PhoneNumber: "085712345678",
 		Email:       "admin@gmail.com",
-		RoleID:      constants.Admin,
+		RoleID:      adminRole.ID,
 	}
 
 	err = db.FirstOrCreate(&user, models.User{Username: user.Username}).Error

@@ -18,6 +18,7 @@ type Kafka struct {
 
 type IKafka interface {
 	ProduceMessage(string, []byte) error
+	Close() error
 }
 
 func NewKafkaProducer(brokers []string) IKafka {
@@ -94,4 +95,16 @@ func (k *Kafka) ProduceMessage(topic string, data []byte) error {
 
 	logrus.Infof("Message is stored in topic(%s)/partition(%d)/offset(%d)", topic, partition, offset)
 	return nil
+}
+
+func (k *Kafka) Close() error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	if k.producer == nil {
+		return nil
+	}
+	err := k.producer.Close()
+	k.producer = nil
+	return err
 }

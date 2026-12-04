@@ -2,6 +2,7 @@ package clients
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"item-service/clients/config"
 	"item-service/common/util"
@@ -37,23 +38,35 @@ func (u *UserClient) GetUserByToken(ctx context.Context) (*UserData, error) {
 		unixTime,
 	)
 	apiKey := util.GenerateSHA256(generateAPIKey)
-	bearerToken := fmt.Sprintf("Bearer %s", token)
+
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodGet,
+		fmt.Sprintf("%s/api/v1/auth/user", u.client.BaseURL()),
+		nil,
+	)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set(constants.Authorization, fmt.Sprintf("Bearer %s", token))
+	req.Header.Set(constants.XServiceName, config2.Config.AppName)
+	req.Header.Set(constants.XApiKey, apiKey)
+	req.Header.Set(constants.XRequestAt, fmt.Sprintf("%d", unixTime))
+
+	resp, err := u.client.Client().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
 
 	var response UserResponse
-	request := u.client.Client().Clone().
-		Set(constants.Authorization, bearerToken).
-		Set(constants.XServiceName, config2.Config.AppName).
-		Set(constants.XApiKey, apiKey).
-		Set(constants.XRequestAt, fmt.Sprintf("%d", unixTime)).
-		Get(fmt.Sprintf("%s/api/v1/auth/user", u.client.BaseURL()))
-
-	resp, _, errs := request.EndStruct(&response)
-	if len(errs) > 0 {
-		return nil, errs[0]
-	}
-
-	if resp == nil {
-		return nil, fmt.Errorf("user response: empty response")
+	if err := json.NewDecoder(resp.Body).Decode(&response); err != nil {
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("user response: HTTP %d", resp.StatusCode)
+		}
+		return nil, err
 	}
 
 	if resp.StatusCode != http.StatusOK {

@@ -33,7 +33,27 @@ func ErrValidationResponse(err error) (validationResponse []ValidationResponse) 
 			case "oneof":
 				validationResponse = append(validationResponse, ValidationResponse{
 					Field:   err.Field(),
-					Message: fmt.Sprintf("%s must be an oneof [%s]", err.Field(), err.Param()),
+					Message: fmt.Sprintf("%s must be one of [%s]", err.Field(), err.Param()),
+				})
+			case "min":
+				validationResponse = append(validationResponse, ValidationResponse{
+					Field:   err.Field(),
+					Message: fmt.Sprintf("%s must be at least %s", err.Field(), err.Param()),
+				})
+			case "max":
+				validationResponse = append(validationResponse, ValidationResponse{
+					Field:   err.Field(),
+					Message: fmt.Sprintf("%s must be at most %s", err.Field(), err.Param()),
+				})
+			case "gt":
+				validationResponse = append(validationResponse, ValidationResponse{
+					Field:   err.Field(),
+					Message: fmt.Sprintf("%s must be greater than %s", err.Field(), err.Param()),
+				})
+			case "uuid":
+				validationResponse = append(validationResponse, ValidationResponse{
+					Field:   err.Field(),
+					Message: fmt.Sprintf("%s must be a valid UUID", err.Field()),
 				})
 			default:
 				errValidator, ok := ErrValidator[err.Tag()]

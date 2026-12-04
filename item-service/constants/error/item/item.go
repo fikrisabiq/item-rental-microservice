@@ -8,6 +8,7 @@ var (
 	ErrItemInvalidStatus     = errors.New("invalid item status")
 	ErrItemInsufficientStock = errors.New("item stock is insufficient")
 	ErrItemNotAvailable      = errors.New("item is not available")
+	ErrItemInvalidQuantity   = errors.New("item quantity must be greater than zero")
 )
 
 var ItemErrors = []error{
@@ -16,4 +17,5 @@ var ItemErrors = []error{
 	ErrItemInvalidStatus,
 	ErrItemInsufficientStock,
 	ErrItemNotAvailable,
+	ErrItemInvalidQuantity,
 }

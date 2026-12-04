@@ -35,11 +35,11 @@
   },
   "kafka": {
     "brokers": ["localhost:9092"],
-    "timeoutInMS": 100,
+    "timeoutInMS": 5000,
     "maxRetry": 3,
-    "maxWaitTimeInMs": 100,
-    "maxProcessingTimeInMs": 200,
-    "backOffTimeInMs": 100,
+    "maxWaitTimeInMs": 500,
+    "maxProcessingTimeInMs": 10000,
+    "backOffTimeInMs": 1000,
     "topics": ["payment-service-callback"],
     "groupID": "order-service-group"
   }

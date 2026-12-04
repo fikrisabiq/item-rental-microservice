@@ -69,7 +69,6 @@ func (p FlexiblePrice) Float64() float64 {
 }
 
 type ItemResponse struct {
-	Code    int      `json:"code,omitempty"`
 	Status  string   `json:"status"`
 	Message any      `json:"message"`
 	Data    ItemData `json:"data"`

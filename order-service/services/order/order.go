@@ -83,9 +83,11 @@ func (o *OrderService) GetAllWithPagination(ctx context.Context, param *dto.Orde
 		if !cached {
 			user, err := o.client.GetUser().GetUserByUUID(ctx, order.UserID)
 			if err != nil {
-				return nil, err
+				logrus.Warnf("failed to fetch user %s for order %s: %v", order.UserID, order.UUID, err)
+				userName = ""
+			} else {
+				userName = user.Name
 			}
-			userName = user.Name
 			userNameCache[order.UserID] = userName
 		}
 		orderResults = append(orderResults, dto.OrderResponse{
@@ -173,10 +175,11 @@ func (o *OrderService) GetOrderByUserID(ctx context.Context) ([]dto.OrderByUserI
 		if item.PaymentID != uuid.Nil {
 			payment, err := o.client.GetPayment().GetPaymentByUUID(ctx, item.PaymentID)
 			if err != nil {
-				return nil, err
+				logrus.Warnf("failed to fetch payment %s for order %s: %v", item.PaymentID, item.UUID, err)
+			} else {
+				paymentLink = payment.PaymentLink
+				invoiceLink = payment.InvoiceLink
 			}
-			paymentLink = payment.PaymentLink
-			invoiceLink = payment.InvoiceLink
 		}
 
 		orderLists = append(orderLists, dto.OrderByUserIDResponse{
@@ -306,31 +309,6 @@ func (o *OrderService) Create(ctx context.Context, request *dto.OrderRequest) (*
 			return txErr
 		}
 
-		expiredAt := time.Now().Add(1 * time.Hour)
-		description := fmt.Sprintf("Pembayaran Sewa %s", strings.Join(itemNames, ", "))
-		paymentResponse, txErr = o.client.GetPayment().CreatePaymentLink(ctx, &dto.PaymentRequest{
-			OrderID:     order.UUID,
-			ExpiredAt:   expiredAt,
-			Amount:      totalAmount,
-			Description: description,
-			CustomerDetail: dto.CustomerDetail{
-				Name:  user.Name,
-				Email: user.Email,
-				Phone: user.PhoneNumber,
-			},
-			ItemDetails: paymentItemDetails,
-		})
-		if txErr != nil {
-			return txErr
-		}
-
-		txErr = o.repository.GetOrder().Update(ctx, tx, &models.Order{
-			PaymentID: paymentResponse.UUID,
-		}, order.UUID)
-		if txErr != nil {
-			return txErr
-		}
-
 		return nil
 	})
 	if err != nil {
@@ -343,6 +321,58 @@ func (o *OrderService) Create(ctx context.Context, request *dto.OrderRequest) (*
 			logrus.Errorf("failed to restore item stock after order creation failure: %v", restoreErr)
 		}
 		return nil, err
+	}
+
+	expiredAt := time.Now().Add(1 * time.Hour)
+	description := fmt.Sprintf("Pembayaran Sewa %s", strings.Join(itemNames, ", "))
+	paymentResponse, err = o.client.GetPayment().CreatePaymentLink(ctx, &dto.PaymentRequest{
+		OrderID:     order.UUID,
+		ExpiredAt:   expiredAt,
+		Amount:      totalAmount,
+		Description: description,
+		CustomerDetail: dto.CustomerDetail{
+			Name:  user.Name,
+			Email: user.Email,
+			Phone: user.PhoneNumber,
+		},
+		ItemDetails: paymentItemDetails,
+	})
+	if err != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+
+		stockRestored := true
+		if restoreErr := o.client.GetItem().AdjustStock(cleanupCtx, &dto.AdjustItemStockRequest{
+			Action: "restore",
+			Items:  stockAdjustments,
+		}); restoreErr != nil {
+			stockRestored = false
+			logrus.Errorf("failed to restore item stock after payment link creation failure: %v", restoreErr)
+		}
+
+		if txCleanupErr := o.repository.GetTx().Transaction(func(tx *gorm.DB) error {
+			if updateErr := o.repository.GetOrder().UpdateFields(cleanupCtx, tx, map[string]any{
+				"status":         constants.Expired,
+				"stock_restored": stockRestored,
+			}, order.UUID); updateErr != nil {
+				return updateErr
+			}
+			return o.repository.GetOrderHistory().Create(cleanupCtx, tx, &dto.OrderHistoryRequest{
+				Status:  constants.Expired.GetStatusString(),
+				OrderID: order.ID,
+			})
+		}); txCleanupErr != nil {
+			logrus.Errorf("failed to mark order %s expired after payment creation failure: %v", order.UUID, txCleanupErr)
+		}
+
+		return nil, err
+	}
+
+	if updateErr := o.repository.GetOrder().UpdateFields(ctx, nil, map[string]any{
+		"payment_id": paymentResponse.UUID,
+	}, order.UUID); updateErr != nil {
+		logrus.Errorf("failed to save payment ID %s for order %s: %v", paymentResponse.UUID, order.UUID, updateErr)
+		return nil, updateErr
 	}
 
 	response := dto.OrderResponse{
@@ -417,51 +447,66 @@ func (o *OrderService) HandlePayment(ctx context.Context, request *dto.PaymentDa
 		return nil
 	}
 
-	return o.repository.GetTx().Transaction(func(tx *gorm.DB) error {
+	var (
+		stockAction string
+		adjustments []dto.ItemStockAdjustment
+	)
+
+	err := o.repository.GetTx().Transaction(func(tx *gorm.DB) error {
 		order, txErr := o.repository.GetOrder().FindByUUIDForUpdate(ctx, tx, request.OrderID.String())
 		if txErr != nil {
 			return txErr
 		}
 
-		// Never downgrade a paid order.
+		// Never downgrade a paid order, but finish pending stock re-deduction if a prior retry failed.
 		if order.Status == constants.PaymentSuccess {
+			if status == constants.PaymentSuccess && order.StockRestored {
+				orderItems, itemErr := o.repository.GetOrderItem().FindByOrderIDWithTx(ctx, tx, order.ID)
+				if itemErr != nil {
+					return itemErr
+				}
+				adjustments = buildStockAdjustmentsFromOrderItems(orderItems)
+				if len(adjustments) > 0 {
+					stockAction = "deduct"
+				}
+			}
 			return nil
 		}
 
-		// Expired orders only transition on a late settlement (never back to pending or duplicate expire).
+		// Expired orders only transition on a late settlement, or retry unfinished stock restore.
 		if order.Status == constants.Expired && status != constants.PaymentSuccess {
+			if status == constants.Expired && !order.StockRestored {
+				orderItems, itemErr := o.repository.GetOrderItem().FindByOrderIDWithTx(ctx, tx, order.ID)
+				if itemErr != nil {
+					return itemErr
+				}
+				adjustments = buildStockAdjustmentsFromOrderItems(orderItems)
+				if len(adjustments) > 0 {
+					stockAction = "restore"
+				}
+			}
 			return nil
 		}
 
 		statusChanged := order.Status != status
 
-		if status == constants.Expired && order.Status != constants.Expired {
-			orderItems, txErr := o.repository.GetOrderItem().FindByOrderIDWithTx(ctx, tx, order.ID)
-			if txErr != nil {
-				return txErr
+		if status == constants.Expired && !order.StockRestored {
+			orderItems, itemErr := o.repository.GetOrderItem().FindByOrderIDWithTx(ctx, tx, order.ID)
+			if itemErr != nil {
+				return itemErr
 			}
-			adjustments := buildStockAdjustmentsFromOrderItems(orderItems)
+			adjustments = buildStockAdjustmentsFromOrderItems(orderItems)
 			if len(adjustments) > 0 {
-				if txErr = o.client.GetItem().AdjustStock(ctx, &dto.AdjustItemStockRequest{
-					Action: "restore",
-					Items:  adjustments,
-				}); txErr != nil {
-					return txErr
-				}
+				stockAction = "restore"
 			}
-		} else if status == constants.PaymentSuccess && order.Status == constants.Expired {
-			orderItems, txErr := o.repository.GetOrderItem().FindByOrderIDWithTx(ctx, tx, order.ID)
-			if txErr != nil {
-				return txErr
+		} else if status == constants.PaymentSuccess && order.StockRestored {
+			orderItems, itemErr := o.repository.GetOrderItem().FindByOrderIDWithTx(ctx, tx, order.ID)
+			if itemErr != nil {
+				return itemErr
 			}
-			adjustments := buildStockAdjustmentsFromOrderItems(orderItems)
+			adjustments = buildStockAdjustmentsFromOrderItems(orderItems)
 			if len(adjustments) > 0 {
-				if txErr = o.client.GetItem().AdjustStock(ctx, &dto.AdjustItemStockRequest{
-					Action: "deduct",
-					Items:  adjustments,
-				}); txErr != nil {
-					return txErr
-				}
+				stockAction = "deduct"
 			}
 		}
 
@@ -482,4 +527,26 @@ func (o *OrderService) HandlePayment(ctx context.Context, request *dto.PaymentDa
 
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+
+	if stockAction != "" && len(adjustments) > 0 {
+		if err := o.client.GetItem().AdjustStock(ctx, &dto.AdjustItemStockRequest{
+			Action: stockAction,
+			Items:  adjustments,
+		}); err != nil {
+			return err
+		}
+
+		restoredFlag := stockAction == "restore"
+		if err := o.repository.GetOrder().UpdateFields(ctx, nil, map[string]any{
+			"stock_restored": restoredFlag,
+		}, request.OrderID); err != nil {
+			logrus.Errorf("failed to update stock_restored=%v for order %s: %v", restoredFlag, request.OrderID, err)
+			return err
+		}
+	}
+
+	return nil
 }

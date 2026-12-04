@@ -59,6 +59,7 @@ type IOrderRepository interface {
 	FindByUUIDForUpdate(context.Context, *gorm.DB, string) (*models.Order, error)
 	Create(context.Context, *gorm.DB, *models.Order) (*models.Order, error)
 	Update(context.Context, *gorm.DB, *models.Order, uuid.UUID) error
+	UpdateFields(context.Context, *gorm.DB, map[string]any, uuid.UUID) error
 }
 
 func NewOrderRepository(db *gorm.DB) IOrderRepository {
@@ -244,6 +245,30 @@ func (o *OrderRepository) Update(
 		Model(&models.Order{}).
 		Where("uuid = ?", orderUUID).
 		Updates(request)
+	if result.Error != nil {
+		return errWrap.WrapError(errConstant.ErrSQLError)
+	}
+	if result.RowsAffected == 0 {
+		return errWrap.WrapError(errOrder.ErrOrderNotFound)
+	}
+	return nil
+}
+
+func (o *OrderRepository) UpdateFields(
+	ctx context.Context,
+	tx *gorm.DB,
+	fields map[string]any,
+	orderUUID uuid.UUID,
+) error {
+	db := tx
+	if db == nil {
+		db = o.db
+	}
+	result := db.
+		WithContext(ctx).
+		Model(&models.Order{}).
+		Where("uuid = ?", orderUUID).
+		Updates(fields)
 	if result.Error != nil {
 		return errWrap.WrapError(errConstant.ErrSQLError)
 	}

@@ -10,6 +10,7 @@ import (
 	"item-service/domain/dto"
 	"item-service/services"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
@@ -58,7 +59,8 @@ func httpStatusForItemError(err error) int {
 	case errors.Is(err, errConstant.ErrInvalidUUID),
 		errors.Is(err, errConstant.ErrInvalidUploadFile),
 		errors.Is(err, errConstant.ErrInvalidFileType),
-		errors.Is(err, errItem.ErrItemInvalidStatus):
+		errors.Is(err, errItem.ErrItemInvalidStatus),
+		errors.Is(err, errItem.ErrItemInvalidQuantity):
 		return http.StatusBadRequest
 	case errors.Is(err, errConstant.ErrInternalServerError),
 		errors.Is(err, errConstant.ErrSQLError):
@@ -168,6 +170,11 @@ func (ctrl *ItemController) Create(c *gin.Context) {
 		return
 	}
 
+	request.Code = strings.TrimSpace(request.Code)
+	request.Name = strings.TrimSpace(request.Name)
+	request.Description = strings.TrimSpace(request.Description)
+	request.CategoryID = strings.TrimSpace(request.CategoryID)
+
 	if err := validate.Struct(request); err != nil {
 		errMessage := http.StatusText(http.StatusUnprocessableEntity)
 		errorResponse := errValidation.ErrValidationResponse(err)
@@ -210,6 +217,12 @@ func (ctrl *ItemController) Update(c *gin.Context) {
 		})
 		return
 	}
+
+	request.Code = strings.TrimSpace(request.Code)
+	request.Name = strings.TrimSpace(request.Name)
+	request.Description = strings.TrimSpace(request.Description)
+	request.CategoryID = strings.TrimSpace(request.CategoryID)
+	request.Status = strings.TrimSpace(request.Status)
 
 	if err := validate.Struct(request); err != nil {
 		errMessage := http.StatusText(http.StatusUnprocessableEntity)
@@ -294,6 +307,8 @@ func (ctrl *ItemController) AdjustStock(c *gin.Context) {
 		})
 		return
 	}
+
+	request.Action = strings.ToLower(strings.TrimSpace(request.Action))
 
 	if err := validate.Struct(request); err != nil {
 		errMessage := http.StatusText(http.StatusUnprocessableEntity)

@@ -38,7 +38,8 @@ func httpStatusForOrderError(err error) int {
 		return http.StatusUnauthorized
 	case errors.Is(err, errConstant.ErrForbidden):
 		return http.StatusForbidden
-	case errors.Is(err, errOrder.ErrOrderNotFound):
+	case errors.Is(err, errOrder.ErrOrderNotFound),
+		errors.Is(err, errOrder.ErrItemNotFound):
 		return http.StatusNotFound
 	case errors.Is(err, errOrder.ErrItemNotAvailable),
 		errors.Is(err, errOrder.ErrItemOutOfStock):

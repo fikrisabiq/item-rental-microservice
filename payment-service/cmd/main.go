@@ -1,13 +1,12 @@
 package cmd
 
 import (
+	"context"
+	"errors"
 	"fmt"
-	"github.com/didip/tollbooth"
-	"github.com/didip/tollbooth/limiter"
-	"github.com/gin-gonic/gin"
-	"github.com/joho/godotenv"
-	"github.com/spf13/cobra"
 	"net/http"
+	"os"
+	"os/signal"
 	"payment-service/clients"
 	midtransClient "payment-service/clients/midtrans"
 	"payment-service/common/r2"
@@ -21,7 +20,16 @@ import (
 	"payment-service/repositories"
 	"payment-service/routes"
 	"payment-service/services"
+	"strings"
+	"syscall"
 	"time"
+
+	"github.com/didip/tollbooth"
+	"github.com/didip/tollbooth/limiter"
+	"github.com/gin-gonic/gin"
+	"github.com/joho/godotenv"
+	"github.com/sirupsen/logrus"
+	"github.com/spf13/cobra"
 )
 
 var command = &cobra.Command{
@@ -62,6 +70,15 @@ var command = &cobra.Command{
 
 		router := gin.Default()
 		router.Use(middlewares.HandlePanic())
+		router.Use(corsMiddleware(config.Config.AllowedOrigins))
+
+		lmt := tollbooth.NewLimiter(
+			config.Config.RateLimiterMaxRequest,
+			&limiter.ExpirableOptions{
+				DefaultExpirationTTL: time.Duration(config.Config.RateLimiterTimeSecond) * time.Second,
+			})
+		router.Use(middlewares.RateLimiter(lmt))
+
 		router.NoRoute(func(c *gin.Context) {
 			c.JSON(http.StatusNotFound, response.Response{
 				Status:  constants.Error,
@@ -74,22 +91,47 @@ var command = &cobra.Command{
 				Message: "Welcome to Payment Service",
 			})
 		})
-		router.Use(corsMiddleware(config.Config.AllowedOrigins))
-
-		lmt := tollbooth.NewLimiter(
-			config.Config.RateLimiterMaxRequest,
-			&limiter.ExpirableOptions{
-				DefaultExpirationTTL: time.Duration(config.Config.RateLimiterTimeSecond) * time.Second,
-			})
-		router.Use(middlewares.RateLimiter(lmt))
 
 		group := router.Group("/api/v1")
 		route := routes.NewRouteRegistry(controller, group, client)
 		route.Serve()
 
-		port := fmt.Sprintf(":%d", config.Config.Port)
-		if err = router.Run(port); err != nil {
-			panic(err)
+		httpServer := &http.Server{
+			Addr:              fmt.Sprintf(":%d", config.Config.Port),
+			Handler:           router,
+			ReadHeaderTimeout: 10 * time.Second,
+		}
+
+		serverErr := make(chan error, 1)
+		go func() {
+			logrus.Infof("starting payment-service on %s", httpServer.Addr)
+			if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				serverErr <- err
+			}
+			close(serverErr)
+		}()
+
+		quit := make(chan os.Signal, 1)
+		signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
+
+		select {
+		case err := <-serverErr:
+			if closeErr := kafka.GetKafkaProducer().Close(); closeErr != nil {
+				logrus.Errorf("kafka producer close error: %v", closeErr)
+			}
+			if err != nil {
+				panic(err)
+			}
+		case sig := <-quit:
+			logrus.Infof("received signal %s, shutting down gracefully", sig.String())
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			if err := httpServer.Shutdown(shutdownCtx); err != nil {
+				logrus.Errorf("http server shutdown error: %v", err)
+			}
+			if err := kafka.GetKafkaProducer().Close(); err != nil {
+				logrus.Errorf("kafka producer close error: %v", err)
+			}
 		}
 	},
 }
@@ -97,6 +139,7 @@ var command = &cobra.Command{
 func corsMiddleware(allowedOrigins []string) gin.HandlerFunc {
 	allowed := make(map[string]struct{}, len(allowedOrigins))
 	for _, origin := range allowedOrigins {
+		origin = strings.TrimSpace(origin)
 		if origin != "" && origin != "*" {
 			allowed[origin] = struct{}{}
 		}

@@ -284,6 +284,11 @@ func (i *ItemService) Create(ctx context.Context, request *dto.ItemRequest) (*dt
 		return nil, err
 	}
 
+	status := constants.Available
+	if request.Stock == 0 {
+		status = constants.Rented
+	}
+
 	item, err := i.repository.GetItem().Create(ctx, &models.Item{
 		CategoryID:  category.ID,
 		Code:        code,
@@ -291,7 +296,7 @@ func (i *ItemService) Create(ctx context.Context, request *dto.ItemRequest) (*dt
 		Description: description,
 		PricePerDay: request.PricePerDay,
 		Stock:       request.Stock,
-		Status:      constants.Available,
+		Status:      status,
 		Images:      imageURLs,
 	})
 	if err != nil {
@@ -348,6 +353,11 @@ func (i *ItemService) Update(
 			return nil, errItem.ErrItemInvalidStatus
 		}
 		status = parsedStatus
+	}
+	if status == constants.Available && request.Stock == 0 {
+		status = constants.Rented
+	} else if request.Status == "" && status == constants.Rented && request.Stock > 0 {
+		status = constants.Available
 	}
 
 	var (
@@ -434,7 +444,7 @@ func (i *ItemService) AdjustStock(ctx context.Context, request *dto.AdjustItemSt
 			return errConstant.ErrInvalidUUID
 		}
 		if entry.Quantity <= 0 {
-			return errItem.ErrItemInsufficientStock
+			return errItem.ErrItemInvalidQuantity
 		}
 		quantities[parsed.String()] += entry.Quantity
 	}
@@ -447,9 +457,18 @@ func (i *ItemService) Delete(ctx context.Context, itemUUID string) error {
 		return errConstant.ErrInvalidUUID
 	}
 
-	if _, err := i.repository.GetItem().FindByUUID(ctx, itemUUID); err != nil {
+	item, err := i.repository.GetItem().FindByUUID(ctx, itemUUID)
+	if err != nil {
 		return err
 	}
 
-	return i.repository.GetItem().Delete(ctx, itemUUID)
+	if err := i.repository.GetItem().Delete(ctx, itemUUID); err != nil {
+		return err
+	}
+
+	if len(item.Images) > 0 {
+		i.cleanupImageURLs(ctx, item.Images)
+	}
+
+	return nil
 }

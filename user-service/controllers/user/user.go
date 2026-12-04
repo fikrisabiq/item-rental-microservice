@@ -3,6 +3,7 @@ package controllers
 import (
 	"errors"
 	"net/http"
+	"strings"
 	errWrap "user-service/common/error"
 	"user-service/common/response"
 	errConstant "user-service/constants/error"
@@ -48,7 +49,8 @@ func httpStatusForError(err error) int {
 	case errors.Is(err, errConstant.ErrTooManyRequests):
 		return http.StatusTooManyRequests
 	case errors.Is(err, errConstant.ErrInvalidUUID),
-		errors.Is(err, errConstant.ErrPasswordDoesNotMatch):
+		errors.Is(err, errConstant.ErrPasswordDoesNotMatch),
+		errors.Is(err, errConstant.ErrPasswordTooLong):
 		return http.StatusBadRequest
 	case errors.Is(err, errConstant.ErrInternalServerError),
 		errors.Is(err, errConstant.ErrSQLError):
@@ -75,6 +77,8 @@ func (u *UserController) Login(ctx *gin.Context) {
 		})
 		return
 	}
+
+	request.Username = strings.TrimSpace(request.Username)
 
 	err = validate.Struct(request)
 	if err != nil {
@@ -123,6 +127,11 @@ func (u *UserController) Register(ctx *gin.Context) {
 		return
 	}
 
+	request.Name = strings.TrimSpace(request.Name)
+	request.Username = strings.TrimSpace(request.Username)
+	request.Email = strings.TrimSpace(request.Email)
+	request.PhoneNumber = strings.TrimSpace(request.PhoneNumber)
+
 	err = validate.Struct(request)
 	if err != nil {
 		errMessage := http.StatusText(http.StatusUnprocessableEntity)
@@ -169,6 +178,11 @@ func (u *UserController) Update(ctx *gin.Context) {
 		})
 		return
 	}
+
+	request.Name = strings.TrimSpace(request.Name)
+	request.Username = strings.TrimSpace(request.Username)
+	request.Email = strings.TrimSpace(request.Email)
+	request.PhoneNumber = strings.TrimSpace(request.PhoneNumber)
 
 	err = validate.Struct(request)
 	if err != nil {

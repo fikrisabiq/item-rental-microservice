@@ -33,7 +33,7 @@ func (o *OrderHistoryRepository) Create(
 
 	err := tx.
 		WithContext(ctx).
-		Create(&orderHistory).
+		Create(orderHistory).
 		Error
 	if err != nil {
 		return errWrap.WrapError(errConstant.ErrSQLError)

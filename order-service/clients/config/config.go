@@ -1,19 +1,18 @@
 package config
 
 import (
+	"net/http"
 	"time"
-
-	"github.com/parnurzeal/gorequest"
 )
 
 type ClientConfig struct {
-	client       *gorequest.SuperAgent
+	client       *http.Client
 	baseURL      string
 	signatureKey string
 }
 
 type IClientConfig interface {
-	Client() *gorequest.SuperAgent
+	Client() *http.Client
 	BaseURL() string
 	SignatureKey() string
 }
@@ -22,10 +21,9 @@ type Option func(*ClientConfig)
 
 func NewClientConfig(options ...Option) IClientConfig {
 	clientConfig := &ClientConfig{
-		client: gorequest.New().
-			Timeout(10*time.Second).
-			Set("Content-Type", "application/json").
-			Set("Accept", "application/json"),
+		client: &http.Client{
+			Timeout: 10 * time.Second,
+		},
 	}
 	for _, option := range options {
 		option(clientConfig)
@@ -33,7 +31,7 @@ func NewClientConfig(options ...Option) IClientConfig {
 	return clientConfig
 }
 
-func (c *ClientConfig) Client() *gorequest.SuperAgent {
+func (c *ClientConfig) Client() *http.Client {
 	return c.client
 }
 

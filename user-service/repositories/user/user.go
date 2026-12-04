@@ -22,6 +22,7 @@ type IUserRepository interface {
 	FindByUsername(context.Context, string) (*models.User, error)
 	FindByEmail(context.Context, string) (*models.User, error)
 	FindByUUID(context.Context, string) (*models.User, error)
+	FindRoleByCode(context.Context, string) (*models.Role, error)
 }
 
 func NewUserRepository(db *gorm.DB) IUserRepository {
@@ -138,4 +139,17 @@ func (r *UserRepository) FindByUUID(ctx context.Context, uuid string) (*models.U
 	}
 
 	return &user, nil
+}
+
+func (r *UserRepository) FindRoleByCode(ctx context.Context, code string) (*models.Role, error) {
+	var role models.Role
+
+	err := r.db.WithContext(ctx).
+		Where("code = ?", code).
+		First(&role).Error
+	if err != nil {
+		return nil, errWrap.WrapError(errConstant.ErrSQLError)
+	}
+
+	return &role, nil
 }

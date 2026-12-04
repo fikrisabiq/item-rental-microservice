@@ -2,10 +2,14 @@ package kafka
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"order-service/config"
+	errOrder "order-service/constants/error/order"
+	"time"
+
 	"github.com/IBM/sarama"
 	"github.com/sirupsen/logrus"
-	"order-service/config"
-	"time"
 )
 
 type (
@@ -29,6 +33,15 @@ func (c *ConsumerGroup) Setup(sarama sarama.ConsumerGroupSession) error {
 func (c *ConsumerGroup) Cleanup(sarama sarama.ConsumerGroupSession) error {
 	logrus.Infof("Cleanup consumer group")
 	return nil
+}
+
+func isPermanentMessageError(err error) bool {
+	var syntaxErr *json.SyntaxError
+	var unmarshalTypeErr *json.UnmarshalTypeError
+	return errors.As(err, &syntaxErr) ||
+		errors.As(err, &unmarshalTypeErr) ||
+		errors.Is(err, errOrder.ErrInvalidUUID) ||
+		errors.Is(err, errOrder.ErrOrderNotFound)
 }
 
 func (c *ConsumerGroup) ConsumeClaim(session sarama.ConsumerGroupSession, claim sarama.ConsumerGroupClaim) error {
@@ -59,9 +72,15 @@ func (c *ConsumerGroup) ConsumeClaim(session sarama.ConsumerGroupSession, claim 
 					break
 				}
 
-				logrus.Errorf("error handling message on %s, attempt %d: %v", message.Topic, attempt, err)
+				if isPermanentMessageError(err) {
+					logrus.Errorf("permanent error handling message on %s (partition=%d offset=%d): %v",
+						message.Topic, message.Partition, message.Offset, err)
+					break
+				}
+
+				logrus.Errorf("error handling message on %s (partition=%d offset=%d), attempt %d/%d: %v",
+					message.Topic, message.Partition, message.Offset, attempt, maxRetry, err)
 				if attempt == maxRetry {
-					logrus.Errorf("max retry reached, message will be skipped")
 					break
 				}
 				if backoff > 0 {
@@ -74,9 +93,13 @@ func (c *ConsumerGroup) ConsumeClaim(session sarama.ConsumerGroupSession, claim 
 			}
 
 			if err != nil {
-				logrus.Errorf("error handling message on %s: %v", message.Topic, err)
-				session.MarkMessage(message, err.Error())
-				continue
+				if isPermanentMessageError(err) {
+					session.MarkMessage(message, err.Error())
+					continue
+				}
+				logrus.Errorf("transient error handling message on %s (partition=%d offset=%d), leaving uncommitted for redelivery: %v",
+					message.Topic, message.Partition, message.Offset, err)
+				return err
 			}
 			session.MarkMessage(message, time.Now().UTC().String())
 		case <-session.Context().Done():

@@ -28,7 +28,6 @@ type IItemRepository interface {
 	FindByCode(context.Context, string) (*models.Item, error)
 	Create(context.Context, *models.Item) (*models.Item, error)
 	Update(context.Context, string, *models.Item) (*models.Item, error)
-	UpdateStatus(context.Context, constants.ItemStatus, string) error
 	UpdateStatusBatch(context.Context, constants.ItemStatus, []string) error
 	AdjustStockBatch(context.Context, string, map[string]int) error
 	Delete(context.Context, string) error
@@ -208,25 +207,6 @@ func (i *ItemRepository) Update(ctx context.Context, itemUUID string, req *model
 	}
 
 	return i.FindByUUID(ctx, itemUUID)
-}
-
-func (i *ItemRepository) UpdateStatus(
-	ctx context.Context,
-	status constants.ItemStatus,
-	itemUUID string,
-) error {
-	result := i.db.
-		WithContext(ctx).
-		Model(&models.Item{}).
-		Where("uuid = ?", itemUUID).
-		Update("status", status)
-	if result.Error != nil {
-		return errWrap.WrapError(errConstant.ErrSQLError)
-	}
-	if result.RowsAffected == 0 {
-		return errWrap.WrapError(errItem.ErrItemNotFound)
-	}
-	return nil
 }
 
 func (i *ItemRepository) UpdateStatusBatch(

@@ -73,16 +73,16 @@ func responseUnauthorized(c *gin.Context, message string) {
 }
 
 func validateAPIKey(c *gin.Context) error {
-	apiKey := c.GetHeader(constants.XApiKey)
-	requestAt := c.GetHeader(constants.XRequestAt)
-	serviceName := c.GetHeader(constants.XServiceName)
+	apiKey := strings.TrimSpace(c.GetHeader(constants.XApiKey))
+	requestAt := strings.TrimSpace(c.GetHeader(constants.XRequestAt))
+	serviceName := strings.TrimSpace(c.GetHeader(constants.XServiceName))
 	signatureKey := config.Config.SignatureKey
 
 	if signatureKey == "" || apiKey == "" || requestAt == "" || serviceName == "" {
 		return errConstant.ErrUnauthorized
 	}
 
-	reqUnix, err := strconv.ParseInt(strings.TrimSpace(requestAt), 10, 64)
+	reqUnix, err := strconv.ParseInt(requestAt, 10, 64)
 	if err != nil {
 		return errConstant.ErrUnauthorized
 	}

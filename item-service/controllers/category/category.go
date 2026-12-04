@@ -9,6 +9,7 @@ import (
 	"item-service/domain/dto"
 	"item-service/services"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/go-playground/validator/v10"
@@ -152,6 +153,10 @@ func (ctrl *CategoryController) Create(c *gin.Context) {
 		return
 	}
 
+	request.Code = strings.TrimSpace(request.Code)
+	request.Name = strings.TrimSpace(request.Name)
+	request.Description = strings.TrimSpace(request.Description)
+
 	if err := validate.Struct(request); err != nil {
 		errMessage := http.StatusText(http.StatusUnprocessableEntity)
 		errorResponse := errValidation.ErrValidationResponse(err)
@@ -194,6 +199,10 @@ func (ctrl *CategoryController) Update(c *gin.Context) {
 		})
 		return
 	}
+
+	request.Code = strings.TrimSpace(request.Code)
+	request.Name = strings.TrimSpace(request.Name)
+	request.Description = strings.TrimSpace(request.Description)
 
 	if err := validate.Struct(request); err != nil {
 		errMessage := http.StatusText(http.StatusUnprocessableEntity)

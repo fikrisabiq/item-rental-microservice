@@ -171,6 +171,7 @@ func (p *PaymentRepository) Create(
 	payment := models.Payment{
 		UUID:        uuid.New(),
 		OrderID:     orderID,
+		UserID:      req.UserID,
 		Amount:      req.Amount,
 		PaymentLink: req.PaymentLink,
 		ExpiredAt:   &req.ExpiredAt,

@@ -1,8 +1,14 @@
 package cmd
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
 	"time"
 	"user-service/common/response"
 	"user-service/config"
@@ -19,6 +25,7 @@ import (
 	"github.com/didip/tollbooth/limiter"
 	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
+	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 )
 
@@ -51,6 +58,15 @@ var command = &cobra.Command{
 
 		router := gin.Default()
 		router.Use(middlewares.HandlePanic())
+		router.Use(corsMiddleware(config.Config.AllowedOrigins))
+
+		lmt := tollbooth.NewLimiter(
+			config.Config.RateLimiterMaxRequest,
+			&limiter.ExpirableOptions{
+				DefaultExpirationTTL: time.Duration(config.Config.RateLimiterTimeSecond) * time.Second,
+			})
+		router.Use(middlewares.RateLimiter(lmt))
+
 		router.NoRoute(func(ctx *gin.Context) {
 			ctx.JSON(http.StatusNotFound, response.Response{
 				Status:  constants.Error,
@@ -63,22 +79,41 @@ var command = &cobra.Command{
 				Message: "Welcome to User Service",
 			})
 		})
-		router.Use(corsMiddleware(config.Config.AllowedOrigins))
-
-		lmt := tollbooth.NewLimiter(
-			config.Config.RateLimiterMaxRequest,
-			&limiter.ExpirableOptions{
-				DefaultExpirationTTL: time.Duration(config.Config.RateLimiterTimeSecond) * time.Second,
-			})
-		router.Use(middlewares.RateLimiter(lmt))
 
 		group := router.Group("/api/v1")
 		route := routes.NewRouteRegistry(controller, group)
 		route.Serve()
 
-		port := fmt.Sprintf(":%d", config.Config.Port)
-		if err := router.Run(port); err != nil {
-			panic(err)
+		httpServer := &http.Server{
+			Addr:              fmt.Sprintf(":%d", config.Config.Port),
+			Handler:           router,
+			ReadHeaderTimeout: 10 * time.Second,
+		}
+
+		serverErr := make(chan error, 1)
+		go func() {
+			logrus.Infof("starting user-service on %s", httpServer.Addr)
+			if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				serverErr <- err
+			}
+			close(serverErr)
+		}()
+
+		quit := make(chan os.Signal, 1)
+		signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
+
+		select {
+		case err := <-serverErr:
+			if err != nil {
+				panic(err)
+			}
+		case sig := <-quit:
+			logrus.Infof("received signal %s, shutting down gracefully", sig.String())
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			if err := httpServer.Shutdown(shutdownCtx); err != nil {
+				logrus.Errorf("http server shutdown error: %v", err)
+			}
 		}
 	},
 }
@@ -93,7 +128,8 @@ func Run() {
 func corsMiddleware(allowedOrigins []string) gin.HandlerFunc {
 	allowedSet := make(map[string]struct{}, len(allowedOrigins))
 	for _, origin := range allowedOrigins {
-		if origin != "" {
+		origin = strings.TrimSpace(origin)
+		if origin != "" && origin != "*" {
 			allowedSet[origin] = struct{}{}
 		}
 	}

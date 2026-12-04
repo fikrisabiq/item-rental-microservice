@@ -40,7 +40,6 @@
   },
   "midtrans": {
     "serverKey": "",
-    "clientKey": "",
     "isProduction": false
   }
 }

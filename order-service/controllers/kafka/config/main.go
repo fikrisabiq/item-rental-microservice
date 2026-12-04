@@ -1,10 +1,10 @@
 package kafka
 
 import (
-	"golang.org/x/exp/slices"
 	"order-service/config"
 	"order-service/controllers/kafka"
 	kafka2 "order-service/controllers/kafka/payment"
+	"slices"
 )
 
 type Kafka struct {

@@ -20,6 +20,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 	clients "payment-service/clients/midtrans"
+	userClients "payment-service/clients/user"
 	"payment-service/common/r2"
 	"payment-service/common/util"
 	config2 "payment-service/config"
@@ -101,7 +102,7 @@ func (p *PaymentService) verifyMidtransSignature(req *dto.Webhook) error {
 	}
 
 	raw := fmt.Sprintf("%s%s%s%s",
-		req.OrderID.String(),
+		req.OrderID,
 		req.StatusCode,
 		req.GrossAmount,
 		serverKey,
@@ -161,10 +162,22 @@ func (p *PaymentService) GetByUUID(ctx context.Context, id string) (*dto.Payment
 		return nil, errConstant.ErrInvalidUUID
 	}
 
+	currentUser, ok := ctx.Value(constants.User).(*userClients.UserData)
+	if !ok || currentUser == nil {
+		return nil, errConstant.ErrUnauthorized
+	}
+
 	payment, err := p.repository.GetPayment().FindByUUID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
+
+	if !strings.EqualFold(currentUser.Role, constants.Admin) {
+		if payment.UserID == nil || *payment.UserID != currentUser.UUID {
+			return nil, errConstant.ErrForbidden
+		}
+	}
+
 	return &dto.PaymentResponse{
 		UUID:          payment.UUID,
 		TransactionID: payment.TransactionID,
@@ -222,9 +235,16 @@ func (p *PaymentService) Create(ctx context.Context, req *dto.PaymentRequest) (*
 		response *dto.PaymentResponse
 	)
 
+	var userID *uuid.UUID
+	if currentUser, ok := ctx.Value(constants.User).(*userClients.UserData); ok && currentUser != nil && currentUser.UUID != uuid.Nil {
+		uid := currentUser.UUID
+		userID = &uid
+	}
+
 	err = p.repository.GetTx().Transaction(func(tx *gorm.DB) error {
 		paymentRequest := &dto.PaymentRequest{
 			OrderID:     orderID,
+			UserID:      userID,
 			Amount:      req.Amount,
 			Description: req.Description,
 			ExpiredAt:   req.ExpiredAt,
@@ -389,14 +409,29 @@ func (p *PaymentService) produceToKafka(
 	return nil
 }
 
-func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
-	if req.OrderID == uuid.Nil {
-		return errConstant.ErrInvalidUUID
+func parseSettlementTime(raw string) time.Time {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed != "" {
+		if parsed, err := time.ParseInLocation("2006-01-02 15:04:05", trimmed, time.Local); err == nil {
+			return parsed
+		}
+		if parsed, err := time.Parse(time.RFC3339, trimmed); err == nil {
+			return parsed
+		}
 	}
+	return time.Now()
+}
 
+func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 	if err := p.verifyMidtransSignature(req); err != nil {
 		return err
 	}
+
+	orderUUID, err := uuid.Parse(strings.TrimSpace(req.OrderID))
+	if err != nil || orderUUID == uuid.Nil {
+		return errConstant.ErrInvalidUUID
+	}
+	orderIDStr := orderUUID.String()
 
 	status, normalizedStatusStr, ok := normalizeWebhookStatus(req)
 	if !ok {
@@ -409,17 +444,14 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 	}
 
 	var (
-		txErr              error
 		paymentAfterUpdate *models.Payment
 		paidAt             *time.Time
-		invoiceLink        string
-		uploadedKey        string
-		pdf                []byte
+		needInvoice        bool
 		skipKafka          bool
 	)
 
 	err = p.repository.GetTx().Transaction(func(tx *gorm.DB) error {
-		existingPayment, txErr := p.repository.GetPayment().FindByOrderIDForUpdate(ctx, tx, req.OrderID.String())
+		existingPayment, txErr := p.repository.GetPayment().FindByOrderIDForUpdate(ctx, tx, orderIDStr)
 		if txErr != nil {
 			return txErr
 		}
@@ -446,8 +478,8 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 			if existingPayment.PaidAt != nil {
 				paidAt = existingPayment.PaidAt
 			} else {
-				now := time.Now()
-				paidAt = &now
+				settledAt := parseSettlementTime(req.SettlementTime)
+				paidAt = &settledAt
 			}
 		}
 
@@ -467,7 +499,7 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 			}
 		}
 
-		_, txErr = p.repository.GetPayment().Update(ctx, tx, req.OrderID.String(), &dto.UpdatePaymentRequest{
+		_, txErr = p.repository.GetPayment().Update(ctx, tx, orderIDStr, &dto.UpdatePaymentRequest{
 			TransactionID: transactionID,
 			Status:        &status,
 			PaidAt:        paidAt,
@@ -479,7 +511,7 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 			return txErr
 		}
 
-		paymentAfterUpdate, txErr = p.repository.GetPayment().FindByOrderIDWithTx(ctx, tx, req.OrderID.String())
+		paymentAfterUpdate, txErr = p.repository.GetPayment().FindByOrderIDWithTx(ctx, tx, orderIDStr)
 		if txErr != nil {
 			return txErr
 		}
@@ -495,77 +527,19 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 		}
 
 		alreadyHasInvoice := paymentAfterUpdate.InvoiceLink != nil && *paymentAfterUpdate.InvoiceLink != ""
-		if status == constants.Settlement && !alreadyHasInvoice {
-			paidDay := paidAt.Format("02")
-			paidMonth := p.convertToIndonesianMonth(paidAt.Format("January"))
-			paidYear := paidAt.Format("2006")
-			invoiceNumber := fmt.Sprintf("INV/%s/ORD/%d", time.Now().Format(time.DateOnly), p.randomNumber())
-			total := util.RupiahFormat(&paymentAfterUpdate.Amount)
-
-			bankName := ""
-			if paymentAfterUpdate.Bank != nil {
-				bankName = strings.ToUpper(*paymentAfterUpdate.Bank)
-			}
-			vaNumberVal := ""
-			if paymentAfterUpdate.VANumber != nil {
-				vaNumberVal = *paymentAfterUpdate.VANumber
-			}
-			descriptionVal := "Pembayaran Order"
-			if paymentAfterUpdate.Description != nil && *paymentAfterUpdate.Description != "" {
-				descriptionVal = *paymentAfterUpdate.Description
-			}
-
-			invoiceRequest := &dto.InvoiceRequest{
-				InvoiceNumber: invoiceNumber,
-				Data: dto.InvoiceData{
-					PaymentDetail: dto.InvoicePaymentDetail{
-						OrderID:       paymentAfterUpdate.OrderID.String(),
-						PaymentMethod: req.PaymentType,
-						BankName:      bankName,
-						VANumber:      vaNumberVal,
-						Date:          fmt.Sprintf("%s %s %s", paidDay, paidMonth, paidYear),
-						IsPaid:        true,
-					},
-					Items: []dto.InvoiceItem{
-						{
-							Description: descriptionVal,
-							Price:       total,
-						},
-					},
-					Total: total,
-				},
-			}
-			pdf, txErr = p.generatePDF(invoiceRequest)
-			if txErr != nil {
-				return txErr
-			}
-
-			invoiceLink, uploadedKey, txErr = p.uploadToR2(ctx, invoiceNumber, pdf)
-			if txErr != nil {
-				return txErr
-			}
-
-			_, txErr = p.repository.GetPayment().Update(ctx, tx, req.OrderID.String(), &dto.UpdatePaymentRequest{
-				InvoiceLink: &invoiceLink,
-			})
-			if txErr != nil {
-				return txErr
-			}
-			paymentAfterUpdate.InvoiceLink = &invoiceLink
-		}
+		needInvoice = status == constants.Settlement && !alreadyHasInvoice
 		return nil
 	})
 	if err != nil {
-		if uploadedKey != "" {
-			if delErr := p.r2.DeleteFile(ctx, uploadedKey); delErr != nil {
-				logrus.Errorf("failed to cleanup uploaded invoice %s: %v", uploadedKey, delErr)
-			}
-		}
 		return err
 	}
 
 	if skipKafka {
 		return nil
+	}
+
+	if needInvoice && paidAt != nil {
+		p.generateAndStoreInvoice(ctx, orderIDStr, req.PaymentType, paymentAfterUpdate, paidAt)
 	}
 
 	err = p.produceToKafka(normalizedStatusStr, paymentAfterUpdate, paidAt)
@@ -574,4 +548,78 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 	}
 
 	return nil
+}
+
+func (p *PaymentService) generateAndStoreInvoice(
+	ctx context.Context,
+	orderIDStr string,
+	paymentType string,
+	payment *models.Payment,
+	paidAt *time.Time,
+) {
+	paidDay := paidAt.Format("02")
+	paidMonth := p.convertToIndonesianMonth(paidAt.Format("January"))
+	paidYear := paidAt.Format("2006")
+	invoiceNumber := fmt.Sprintf("INV/%s/ORD/%d", paidAt.Format(time.DateOnly), p.randomNumber())
+	total := util.RupiahFormat(&payment.Amount)
+
+	bankName := ""
+	if payment.Bank != nil {
+		bankName = strings.ToUpper(*payment.Bank)
+	}
+	vaNumberVal := ""
+	if payment.VANumber != nil {
+		vaNumberVal = *payment.VANumber
+	}
+	descriptionVal := "Pembayaran Order"
+	if payment.Description != nil && *payment.Description != "" {
+		descriptionVal = *payment.Description
+	}
+
+	invoiceRequest := &dto.InvoiceRequest{
+		InvoiceNumber: invoiceNumber,
+		Data: dto.InvoiceData{
+			PaymentDetail: dto.InvoicePaymentDetail{
+				OrderID:       payment.OrderID.String(),
+				PaymentMethod: paymentType,
+				BankName:      bankName,
+				VANumber:      vaNumberVal,
+				Date:          fmt.Sprintf("%s %s %s", paidDay, paidMonth, paidYear),
+				IsPaid:        true,
+			},
+			Items: []dto.InvoiceItem{
+				{
+					Description: descriptionVal,
+					Price:       total,
+				},
+			},
+			Total: total,
+		},
+	}
+
+	pdf, err := p.generatePDF(invoiceRequest)
+	if err != nil {
+		logrus.Errorf("failed to generate invoice PDF for order %s: %v", orderIDStr, err)
+		return
+	}
+
+	invoiceLink, uploadedKey, err := p.uploadToR2(ctx, invoiceNumber, pdf)
+	if err != nil {
+		logrus.Errorf("failed to upload invoice PDF for order %s: %v", orderIDStr, err)
+		return
+	}
+
+	if _, err := p.repository.GetPayment().Update(ctx, p.repository.GetTx(), orderIDStr, &dto.UpdatePaymentRequest{
+		InvoiceLink: &invoiceLink,
+	}); err != nil {
+		logrus.Errorf("failed to persist invoice link for order %s: %v", orderIDStr, err)
+		if uploadedKey != "" {
+			if delErr := p.r2.DeleteFile(ctx, uploadedKey); delErr != nil {
+				logrus.Errorf("failed to cleanup uploaded invoice %s: %v", uploadedKey, delErr)
+			}
+		}
+		return
+	}
+
+	payment.InvoiceLink = &invoiceLink
 }

@@ -9,6 +9,7 @@ var (
 	ErrUsernameExist        = errors.New("username already exist")
 	ErrEmailExist           = errors.New("email already exist")
 	ErrPasswordDoesNotMatch = errors.New("password does not match")
+	ErrPasswordTooLong      = errors.New("password exceeds maximum length of 72 bytes")
 )
 
 var UserErrors = []error{
@@ -18,4 +19,5 @@ var UserErrors = []error{
 	ErrUsernameExist,
 	ErrEmailExist,
 	ErrPasswordDoesNotMatch,
+	ErrPasswordTooLong,
 }

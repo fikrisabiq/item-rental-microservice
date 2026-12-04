@@ -62,7 +62,6 @@ type Kafka struct {
 
 type Midtrans struct {
 	ServerKey    string `json:"serverKey"`
-	ClientKey    string `json:"clientKey"`
 	IsProduction bool   `json:"isProduction"`
 }
 

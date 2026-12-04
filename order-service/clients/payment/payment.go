@@ -1,9 +1,11 @@
 package clients
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"order-service/clients/config"
 	"order-service/common/util"
@@ -29,12 +31,7 @@ func NewPaymentClient(client config.IClientConfig) IPaymentClient {
 	return &PaymentClient{client: client}
 }
 
-func (p *PaymentClient) GetPaymentByUUID(ctx context.Context, paymentUUID uuid.UUID) (*PaymentData, error) {
-	token, ok := ctx.Value(constants.Token).(string)
-	if !ok || token == "" {
-		return nil, errConstant.ErrUnauthorized
-	}
-
+func (p *PaymentClient) setHeaders(req *http.Request, token string) {
 	unixTime := time.Now().Unix()
 	generateAPIKey := fmt.Sprintf("%s:%s:%d",
 		configApp.Config.AppName,
@@ -42,23 +39,44 @@ func (p *PaymentClient) GetPaymentByUUID(ctx context.Context, paymentUUID uuid.U
 		unixTime,
 	)
 	apiKey := util.GenerateSHA256(generateAPIKey)
-	bearerToken := fmt.Sprintf("Bearer %s", token)
 
-	var response PaymentResponse
-	request := p.client.Client().Clone().
-		Set(constants.Authorization, bearerToken).
-		Set(constants.XServiceName, configApp.Config.AppName).
-		Set(constants.XApiKey, apiKey).
-		Set(constants.XRequestAt, fmt.Sprintf("%d", unixTime)).
-		Get(fmt.Sprintf("%s/api/v1/payment/%s", p.client.BaseURL(), paymentUUID))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set(constants.Authorization, fmt.Sprintf("Bearer %s", token))
+	req.Header.Set(constants.XServiceName, configApp.Config.AppName)
+	req.Header.Set(constants.XApiKey, apiKey)
+	req.Header.Set(constants.XRequestAt, fmt.Sprintf("%d", unixTime))
+}
 
-	resp, _, errs := request.EndStruct(&response)
-	if len(errs) > 0 {
-		return nil, errs[0]
+func (p *PaymentClient) GetPaymentByUUID(ctx context.Context, paymentUUID uuid.UUID) (*PaymentData, error) {
+	token, ok := ctx.Value(constants.Token).(string)
+	if !ok || token == "" {
+		return nil, errConstant.ErrUnauthorized
 	}
 
-	if resp == nil {
-		return nil, fmt.Errorf("payment response: empty response")
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodGet,
+		fmt.Sprintf("%s/api/v1/payment/%s", p.client.BaseURL(), paymentUUID),
+		nil,
+	)
+	if err != nil {
+		return nil, err
+	}
+	p.setHeaders(req, token)
+
+	resp, err := p.client.Client().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	var response PaymentResponse
+	if err := json.NewDecoder(resp.Body).Decode(&response); err != nil {
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("payment response: HTTP %d", resp.StatusCode)
+		}
+		return nil, err
 	}
 
 	if resp.StatusCode != http.StatusOK {
@@ -68,55 +86,48 @@ func (p *PaymentClient) GetPaymentByUUID(ctx context.Context, paymentUUID uuid.U
 	return &response.Data, nil
 }
 
-func (p *PaymentClient) CreatePaymentLink(ctx context.Context, req *dto.PaymentRequest) (*PaymentData, error) {
+func (p *PaymentClient) CreatePaymentLink(ctx context.Context, reqPayload *dto.PaymentRequest) (*PaymentData, error) {
 	token, ok := ctx.Value(constants.Token).(string)
 	if !ok || token == "" {
 		return nil, errConstant.ErrUnauthorized
 	}
 
-	unixTime := time.Now().Unix()
-	generateAPIKey := fmt.Sprintf("%s:%s:%d",
-		configApp.Config.AppName,
-		p.client.SignatureKey(),
-		unixTime,
-	)
-	apiKey := util.GenerateSHA256(generateAPIKey)
-	bearerToken := fmt.Sprintf("Bearer %s", token)
-
-	body, err := json.Marshal(req)
+	body, err := json.Marshal(reqPayload)
 	if err != nil {
 		return nil, err
 	}
 
-	resp, bodyResp, errs := p.client.Client().Clone().
-		Post(fmt.Sprintf("%s/api/v1/payment", p.client.BaseURL())).
-		Set(constants.Authorization, bearerToken).
-		Set(constants.XServiceName, configApp.Config.AppName).
-		Set(constants.XApiKey, apiKey).
-		Set(constants.XRequestAt, fmt.Sprintf("%d", unixTime)).
-		Send(string(body)).
-		End()
-
-	if len(errs) > 0 {
-		return nil, errs[0]
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
+		fmt.Sprintf("%s/api/v1/payment", p.client.BaseURL()),
+		bytes.NewReader(body),
+	)
+	if err != nil {
+		return nil, err
 	}
+	p.setHeaders(req, token)
 
-	if resp == nil {
-		return nil, fmt.Errorf("payment response: empty response")
+	resp, err := p.client.Client().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
 	}
 
 	var response PaymentResponse
 	if resp.StatusCode != http.StatusCreated {
-		err = json.Unmarshal([]byte(bodyResp), &response)
-		if err != nil {
+		if err = json.Unmarshal(bodyBytes, &response); err != nil {
 			return nil, fmt.Errorf("payment response status %d: %w", resp.StatusCode, err)
 		}
-		paymentError := fmt.Errorf("payment response: %s", response.Message)
-		return nil, paymentError
+		return nil, fmt.Errorf("payment response: %s", response.Message)
 	}
 
-	err = json.Unmarshal([]byte(bodyResp), &response)
-	if err != nil {
+	if err = json.Unmarshal(bodyBytes, &response); err != nil {
 		return nil, err
 	}
 

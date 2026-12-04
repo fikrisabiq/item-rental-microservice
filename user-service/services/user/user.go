@@ -136,6 +136,14 @@ func (u *UserService) Register(ctx context.Context, req *dto.RegisterRequest) (*
 
 	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 	if err != nil {
+		if errors.Is(err, bcrypt.ErrPasswordTooLong) {
+			return nil, errConstant.ErrPasswordTooLong
+		}
+		return nil, err
+	}
+
+	customerRole, err := u.repository.GetUser().FindRoleByCode(ctx, constants.CustomerRoleCode)
+	if err != nil {
 		return nil, err
 	}
 
@@ -145,7 +153,7 @@ func (u *UserService) Register(ctx context.Context, req *dto.RegisterRequest) (*
 		Password:    string(hashedPassword),
 		PhoneNumber: phoneNumber,
 		Email:       email,
-		RoleID:      constants.Customer,
+		RoleID:      customerRole.ID,
 	})
 	if err != nil {
 		return nil, err
@@ -170,7 +178,7 @@ func (u *UserService) authorizeUserAccess(ctx context.Context, targetUUID string
 	if !ok || userLogin == nil {
 		return errConstant.ErrUnauthorized
 	}
-	if userLogin.UUID.String() != targetUUID && !strings.EqualFold(userLogin.Role, "admin") {
+	if userLogin.UUID.String() != targetUUID && !strings.EqualFold(userLogin.Role, constants.AdminRoleCode) {
 		return errConstant.ErrForbidden
 	}
 	return nil
@@ -222,10 +230,15 @@ func (u *UserService) Update(ctx context.Context, req *dto.UpdateRequest, userUU
 		}
 		hashedPassword, err := bcrypt.GenerateFromPassword([]byte(*req.Password), bcrypt.DefaultCost)
 		if err != nil {
+			if errors.Is(err, bcrypt.ErrPasswordTooLong) {
+				return nil, errConstant.ErrPasswordTooLong
+			}
 			return nil, err
 		}
 		hashed := string(hashedPassword)
 		passwordPtr = &hashed
+	} else if req.ConfirmPassword != nil && *req.ConfirmPassword != "" {
+		return nil, errConstant.ErrPasswordDoesNotMatch
 	}
 
 	userResult, err := u.repository.GetUser().Update(ctx, &dto.UpdateRequest{

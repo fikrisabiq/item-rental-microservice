@@ -53,8 +53,11 @@ func GeneratePagination(params PaginationParam) PaginationResult {
 		nextPage = &next
 	}
 
-	if page > 1 {
+	if page > 1 && totalPage > 0 {
 		prev := page - 1
+		if prev > totalPage {
+			prev = totalPage
+		}
 		previousPage = &prev
 	}
 
@@ -183,7 +186,6 @@ func BindFromConsul(dest any, endPoint, path string) error {
 
 func Recover() {
 	if r := recover(); r != nil {
-		logrus.SetLevel(logrus.ErrorLevel)
 		logrus.Errorf("recovered from panic: %v", r)
 	}
 }
