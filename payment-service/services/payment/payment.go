@@ -7,9 +7,12 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -62,6 +65,33 @@ func statusString(status *constants.PaymentStatus) constants.PaymentStatusString
 		return ""
 	}
 	return status.GetStatusString()
+}
+
+func normalizeWebhookStatus(req *dto.Webhook) (constants.PaymentStatus, constants.PaymentStatusString, bool) {
+	rawStatus := constants.PaymentStatusString(strings.ToLower(strings.TrimSpace(string(req.TransactionStatus))))
+	fraudStatus := strings.ToLower(strings.TrimSpace(req.FraudStatus))
+
+	switch rawStatus {
+	case constants.PendingString:
+		return constants.Pending, constants.PendingString, true
+	case constants.SettlementString:
+		return constants.Settlement, constants.SettlementString, true
+	case "capture":
+		switch fraudStatus {
+		case "", "accept":
+			return constants.Settlement, constants.SettlementString, true
+		case "challenge":
+			return constants.Pending, constants.PendingString, true
+		case "deny":
+			return constants.Expire, constants.ExpireString, true
+		default:
+			return 0, "", false
+		}
+	case constants.ExpireString, "cancel", "deny", "failure":
+		return constants.Expire, constants.ExpireString, true
+	default:
+		return 0, "", false
+	}
 }
 
 func (p *PaymentService) verifyMidtransSignature(req *dto.Webhook) error {
@@ -155,14 +185,33 @@ func (p *PaymentService) GetByUUID(ctx context.Context, id string) (*dto.Payment
 }
 
 func (p *PaymentService) Create(ctx context.Context, req *dto.PaymentRequest) (*dto.PaymentResponse, error) {
-	if _, err := uuid.Parse(req.OrderID); err != nil {
+	orderID := strings.TrimSpace(req.OrderID)
+	if _, err := uuid.Parse(orderID); err != nil {
 		return nil, errConstant.ErrInvalidUUID
 	}
 	if !req.ExpiredAt.After(time.Now()) {
 		return nil, errPayment.ErrExpireAtInvalid
 	}
 
-	midtransData, err := p.midtrans.CreatePaymentLink(req)
+	var itemsTotal float64
+	for _, item := range req.ItemDetails {
+		itemsTotal += item.Amount * float64(item.Quantity)
+	}
+	if math.Abs(itemsTotal-req.Amount) > 0.01 {
+		return nil, errPayment.ErrAmountMismatch
+	}
+
+	existing, err := p.repository.GetPayment().FindByOrderID(ctx, orderID)
+	if err != nil && !errors.Is(err, errPayment.ErrPaymentNotFound) {
+		return nil, err
+	}
+	if existing != nil {
+		return nil, errPayment.ErrPaymentAlreadyExists
+	}
+
+	reqCopy := *req
+	reqCopy.OrderID = orderID
+	midtransData, err := p.midtrans.CreatePaymentLink(&reqCopy)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +224,7 @@ func (p *PaymentService) Create(ctx context.Context, req *dto.PaymentRequest) (*
 
 	err = p.repository.GetTx().Transaction(func(tx *gorm.DB) error {
 		paymentRequest := &dto.PaymentRequest{
-			OrderID:     req.OrderID,
+			OrderID:     orderID,
 			Amount:      req.Amount,
 			Description: req.Description,
 			ExpiredAt:   req.ExpiredAt,
@@ -293,12 +342,12 @@ func (p *PaymentService) mapTransactionStatusToEvent(status constants.PaymentSta
 }
 
 func (p *PaymentService) produceToKafka(
-	req *dto.Webhook,
+	normalizedStatus constants.PaymentStatusString,
 	payment *models.Payment,
 	paidAt *time.Time,
 ) error {
 	event := dto.KafkaEvent{
-		Name: p.mapTransactionStatusToEvent(req.TransactionStatus),
+		Name: p.mapTransactionStatusToEvent(normalizedStatus),
 	}
 
 	metadata := dto.KafkaMetaData{
@@ -316,7 +365,7 @@ func (p *PaymentService) produceToKafka(
 		Data: &dto.KafkaData{
 			OrderID:   payment.OrderID,
 			PaymentID: payment.UUID,
-			Status:    req.TransactionStatus.String(),
+			Status:    normalizedStatus.String(),
 			PaidAt:    paidAt,
 			ExpiredAt: expiredAt,
 		},
@@ -349,27 +398,51 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 		return err
 	}
 
-	status, ok := constants.ParsePaymentStatus(req.TransactionStatus)
+	status, normalizedStatusStr, ok := normalizeWebhookStatus(req)
 	if !ok {
 		return errPayment.ErrInvalidPaymentStatus
 	}
 
+	grossAmount, err := strconv.ParseFloat(strings.TrimSpace(req.GrossAmount), 64)
+	if err != nil {
+		return errPayment.ErrAmountMismatch
+	}
+
 	var (
-		txErr, err         error
+		txErr              error
 		paymentAfterUpdate *models.Payment
 		paidAt             *time.Time
 		invoiceLink        string
 		uploadedKey        string
 		pdf                []byte
+		skipKafka          bool
 	)
 
 	err = p.repository.GetTx().Transaction(func(tx *gorm.DB) error {
-		existingPayment, txErr := p.repository.GetPayment().FindByOrderIDWithTx(ctx, tx, req.OrderID.String())
+		existingPayment, txErr := p.repository.GetPayment().FindByOrderIDForUpdate(ctx, tx, req.OrderID.String())
 		if txErr != nil {
 			return txErr
 		}
 
-		if req.TransactionStatus == constants.SettlementString {
+		if math.Abs(grossAmount-existingPayment.Amount) > 0.01 {
+			return errPayment.ErrAmountMismatch
+		}
+
+		if existingPayment.Status != nil {
+			currentStatus := *existingPayment.Status
+			if currentStatus == constants.Settlement && status != constants.Settlement {
+				skipKafka = true
+				return nil
+			}
+			if currentStatus == constants.Expire && status == constants.Pending {
+				skipKafka = true
+				return nil
+			}
+		}
+
+		statusChanged := existingPayment.Status == nil || *existingPayment.Status != status
+
+		if status == constants.Settlement {
 			if existingPayment.PaidAt != nil {
 				paidAt = existingPayment.PaidAt
 			} else {
@@ -411,16 +484,18 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 			return txErr
 		}
 
-		txErr = p.repository.GetPaymentHistory().Create(ctx, tx, &dto.PaymentHistoryRequest{
-			PaymentID: paymentAfterUpdate.ID,
-			Status:    statusString(paymentAfterUpdate.Status),
-		})
-		if txErr != nil {
-			return txErr
+		if statusChanged {
+			txErr = p.repository.GetPaymentHistory().Create(ctx, tx, &dto.PaymentHistoryRequest{
+				PaymentID: paymentAfterUpdate.ID,
+				Status:    statusString(paymentAfterUpdate.Status),
+			})
+			if txErr != nil {
+				return txErr
+			}
 		}
 
 		alreadyHasInvoice := paymentAfterUpdate.InvoiceLink != nil && *paymentAfterUpdate.InvoiceLink != ""
-		if req.TransactionStatus == constants.SettlementString && !alreadyHasInvoice {
+		if status == constants.Settlement && !alreadyHasInvoice {
 			paidDay := paidAt.Format("02")
 			paidMonth := p.convertToIndonesianMonth(paidAt.Format("January"))
 			paidYear := paidAt.Format("2006")
@@ -474,9 +549,6 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 				InvoiceLink: &invoiceLink,
 			})
 			if txErr != nil {
-				if delErr := p.r2.DeleteFile(ctx, uploadedKey); delErr != nil {
-					logrus.Errorf("failed to cleanup uploaded invoice %s: %v", uploadedKey, delErr)
-				}
 				return txErr
 			}
 			paymentAfterUpdate.InvoiceLink = &invoiceLink
@@ -484,10 +556,19 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 		return nil
 	})
 	if err != nil {
+		if uploadedKey != "" {
+			if delErr := p.r2.DeleteFile(ctx, uploadedKey); delErr != nil {
+				logrus.Errorf("failed to cleanup uploaded invoice %s: %v", uploadedKey, delErr)
+			}
+		}
 		return err
 	}
 
-	err = p.produceToKafka(req, paymentAfterUpdate, paidAt)
+	if skipKafka {
+		return nil
+	}
+
+	err = p.produceToKafka(normalizedStatusStr, paymentAfterUpdate, paidAt)
 	if err != nil {
 		return err
 	}

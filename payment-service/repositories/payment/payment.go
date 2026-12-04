@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	errWrap "payment-service/common/error"
 	"payment-service/constants"
 	errConstant "payment-service/constants/error"
@@ -51,6 +52,7 @@ type IPaymentRepository interface {
 	FindByUUID(context.Context, string) (*models.Payment, error)
 	FindByOrderID(context.Context, string) (*models.Payment, error)
 	FindByOrderIDWithTx(context.Context, *gorm.DB, string) (*models.Payment, error)
+	FindByOrderIDForUpdate(context.Context, *gorm.DB, string) (*models.Payment, error)
 	Create(context.Context, *gorm.DB, *dto.PaymentRequest) (*models.Payment, error)
 	Update(context.Context, *gorm.DB, string, *dto.UpdatePaymentRequest) (*models.Payment, error)
 }
@@ -134,6 +136,27 @@ func (p *PaymentRepository) FindByOrderIDWithTx(ctx context.Context, tx *gorm.DB
 	return &payment, nil
 }
 
+func (p *PaymentRepository) FindByOrderIDForUpdate(ctx context.Context, tx *gorm.DB, orderID string) (*models.Payment, error) {
+	db := tx
+	if db == nil {
+		db = p.db
+	}
+	var payment models.Payment
+	err := db.
+		WithContext(ctx).
+		Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("order_id = ?", orderID).
+		First(&payment).
+		Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, errWrap.WrapError(errPayment.ErrPaymentNotFound)
+		}
+		return nil, errWrap.WrapError(errConstant.ErrSQLError)
+	}
+	return &payment, nil
+}
+
 func (p *PaymentRepository) Create(
 	ctx context.Context,
 	tx *gorm.DB,
@@ -157,6 +180,9 @@ func (p *PaymentRepository) Create(
 
 	err = tx.WithContext(ctx).Create(&payment).Error
 	if err != nil {
+		if errors.Is(err, gorm.ErrDuplicatedKey) {
+			return nil, errPayment.ErrPaymentAlreadyExists
+		}
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 	return &payment, nil
@@ -178,7 +204,7 @@ func (p *PaymentRepository) Update(
 		Acquirer:      req.Acquirer,
 	}
 
-	result := tx.WithContext(ctx).Where("order_id = ?", orderID).Updates(&payment)
+	result := tx.WithContext(ctx).Model(&models.Payment{}).Where("order_id = ?", orderID).Updates(&payment)
 	if result.Error != nil {
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}

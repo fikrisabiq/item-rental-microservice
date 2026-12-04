@@ -14,6 +14,8 @@ import (
 	"payment-service/services"
 )
 
+var validate = validator.New()
+
 type PaymentController struct {
 	service services.IServiceRegistry
 }
@@ -32,17 +34,21 @@ func NewPaymentController(service services.IServiceRegistry) IPaymentController 
 func httpStatusForPaymentError(err error) int {
 	switch {
 	case errors.Is(err, errConstant.ErrUnauthorized),
+		errors.Is(err, errConstant.ErrInvalidToken),
 		errors.Is(err, errPayment.ErrInvalidSignature):
 		return http.StatusUnauthorized
 	case errors.Is(err, errConstant.ErrForbidden):
 		return http.StatusForbidden
 	case errors.Is(err, errPayment.ErrPaymentNotFound):
 		return http.StatusNotFound
+	case errors.Is(err, errPayment.ErrPaymentAlreadyExists):
+		return http.StatusConflict
 	case errors.Is(err, errConstant.ErrTooManyRequests):
 		return http.StatusTooManyRequests
 	case errors.Is(err, errConstant.ErrInvalidUUID),
 		errors.Is(err, errPayment.ErrExpireAtInvalid),
-		errors.Is(err, errPayment.ErrInvalidPaymentStatus):
+		errors.Is(err, errPayment.ErrInvalidPaymentStatus),
+		errors.Is(err, errPayment.ErrAmountMismatch):
 		return http.StatusBadRequest
 	case errors.Is(err, errConstant.ErrSQLError),
 		errors.Is(err, errConstant.ErrInternalServerError):
@@ -69,7 +75,6 @@ func (p *PaymentController) GetAllWithPagination(c *gin.Context) {
 		return
 	}
 
-	validate := validator.New()
 	if err = validate.Struct(param); err != nil {
 		errMessage := http.StatusText(http.StatusUnprocessableEntity)
 		errorResponse := errValidation.ErrValidationResponse(err)
@@ -133,7 +138,6 @@ func (p *PaymentController) Create(c *gin.Context) {
 		return
 	}
 
-	validate := validator.New()
 	if err = validate.Struct(request); err != nil {
 		errMessage := http.StatusText(http.StatusUnprocessableEntity)
 		errorResponse := errValidation.ErrValidationResponse(err)

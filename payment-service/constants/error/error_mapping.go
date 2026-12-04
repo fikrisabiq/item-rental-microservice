@@ -1,10 +1,15 @@
 package error
 
 import (
+	"errors"
 	errPayment "payment-service/constants/error/payment"
 )
 
 func ErrMapping(err error) bool {
+	if err == nil {
+		return false
+	}
+
 	var (
 		generalErrors = GeneralErrors
 		paymentErrors = errPayment.PaymentErrors
@@ -15,7 +20,7 @@ func ErrMapping(err error) bool {
 	allErrors = append(allErrors, paymentErrors...)
 
 	for _, item := range allErrors {
-		if err.Error() == item.Error() {
+		if errors.Is(err, item) || err.Error() == item.Error() {
 			return true
 		}
 	}

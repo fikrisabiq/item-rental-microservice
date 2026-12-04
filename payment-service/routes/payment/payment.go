@@ -37,7 +37,6 @@ func (p *PaymentRoute) Run() {
 		middlewares.Authenticate(),
 		middlewares.CheckRole([]string{
 			constants.Admin,
-			constants.Customer,
 		}, p.client),
 		p.controller.GetPayment().GetAllWithPagination,
 	)

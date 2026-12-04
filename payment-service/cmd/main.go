@@ -96,13 +96,8 @@ var command = &cobra.Command{
 
 func corsMiddleware(allowedOrigins []string) gin.HandlerFunc {
 	allowed := make(map[string]struct{}, len(allowedOrigins))
-	allowAll := false
 	for _, origin := range allowedOrigins {
-		if origin == "*" {
-			allowAll = true
-			continue
-		}
-		if origin != "" {
+		if origin != "" && origin != "*" {
 			allowed[origin] = struct{}{}
 		}
 	}
@@ -113,8 +108,6 @@ func corsMiddleware(allowedOrigins []string) gin.HandlerFunc {
 			if _, ok := allowed[origin]; ok {
 				c.Writer.Header().Set("Access-Control-Allow-Origin", origin)
 				c.Writer.Header().Set("Vary", "Origin")
-			} else if allowAll {
-				c.Writer.Header().Set("Access-Control-Allow-Origin", "*")
 			}
 		}
 		c.Writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, PATCH, OPTIONS")

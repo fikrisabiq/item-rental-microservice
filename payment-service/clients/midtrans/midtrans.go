@@ -21,7 +21,7 @@ type IMidtransClient interface {
 	CreatePaymentLink(request *dto.PaymentRequest) (*MidtransData, error)
 }
 
-func NewMidtransClient(serverKey string, isProduction bool) *MidtransClient {
+func NewMidtransClient(serverKey string, isProduction bool) IMidtransClient {
 	return &MidtransClient{
 		ServerKey:    serverKey,
 		IsProduction: isProduction,
@@ -49,22 +49,10 @@ func (c *MidtransClient) CreatePaymentLink(request *dto.PaymentRequest) (*Midtra
 		return nil, errConstant.ErrExpireAtInvalid
 	}
 
-	var (
-		expiryUnit     string
-		expiryDuration int64
-	)
-	if duration.Hours() >= 24 {
-		expiryUnit = "day"
-		expiryDuration = int64(duration.Hours() / 24)
-	} else if duration.Hours() >= 1 {
-		expiryUnit = "hour"
-		expiryDuration = int64(duration.Hours())
-	} else {
-		expiryUnit = "minute"
-		expiryDuration = int64(math.Ceil(duration.Minutes()))
-		if expiryDuration < 1 {
-			expiryDuration = 1
-		}
+	expiryUnit := "minute"
+	expiryDuration := int64(math.Ceil(duration.Minutes()))
+	if expiryDuration < 1 {
+		expiryDuration = 1
 	}
 
 	if c.IsProduction {
@@ -75,7 +63,7 @@ func (c *MidtransClient) CreatePaymentLink(request *dto.PaymentRequest) (*Midtra
 	for _, item := range request.ItemDetails {
 		items = append(items, midtrans.ItemDetails{
 			ID:    item.ID,
-			Price: int64(item.Amount),
+			Price: int64(math.Round(item.Amount)),
 			Qty:   int32(item.Quantity),
 			Name:  item.Name,
 		})
@@ -85,7 +73,7 @@ func (c *MidtransClient) CreatePaymentLink(request *dto.PaymentRequest) (*Midtra
 	req := &snap.Request{
 		TransactionDetails: midtrans.TransactionDetails{
 			OrderID:  request.OrderID,
-			GrossAmt: int64(request.Amount),
+			GrossAmt: int64(math.Round(request.Amount)),
 		},
 		CustomerDetail: &midtrans.CustomerDetails{
 			FName: request.CustomerDetail.Name,

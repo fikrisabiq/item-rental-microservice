@@ -1,7 +1,7 @@
 package kafka
 
 type Registry struct {
-	brokers []string
+	producer IKafka
 }
 
 type IKafkaRegistry interface {
@@ -10,10 +10,10 @@ type IKafkaRegistry interface {
 
 func NewKafkaRegistry(brokers []string) IKafkaRegistry {
 	return &Registry{
-		brokers: brokers,
+		producer: NewKafkaProducer(brokers),
 	}
 }
 
 func (r *Registry) GetKafkaProducer() IKafka {
-	return NewKafkaProducer(r.brokers)
+	return r.producer
 }

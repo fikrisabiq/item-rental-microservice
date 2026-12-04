@@ -2,6 +2,7 @@ package kafka
 
 import (
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/IBM/sarama"
@@ -10,7 +11,9 @@ import (
 )
 
 type Kafka struct {
-	brokers []string
+	brokers  []string
+	mu       sync.Mutex
+	producer sarama.SyncProducer
 }
 
 type IKafka interface {
@@ -23,12 +26,12 @@ func NewKafkaProducer(brokers []string) IKafka {
 	}
 }
 
-func (k *Kafka) ProduceMessage(topic string, data []byte) error {
-	if len(k.brokers) == 0 {
-		return errors.New("kafka brokers are not configured")
-	}
-	if topic == "" {
-		return errors.New("kafka topic is required")
+func (k *Kafka) getOrCreateProducer() (sarama.SyncProducer, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	if k.producer != nil {
+		return k.producer, nil
 	}
 
 	config := sarama.NewConfig()
@@ -45,13 +48,36 @@ func (k *Kafka) ProduceMessage(topic string, data []byte) error {
 	producer, err := sarama.NewSyncProducer(k.brokers, config)
 	if err != nil {
 		logrus.Errorf("Failed to create producer: %v", err)
+		return nil, err
+	}
+	k.producer = producer
+	return k.producer, nil
+}
+
+func (k *Kafka) resetProducer(failed sarama.SyncProducer) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	if k.producer == failed && failed != nil {
+		if err := failed.Close(); err != nil {
+			logrus.Errorf("Failed to close producer: %v", err)
+		}
+		k.producer = nil
+	}
+}
+
+func (k *Kafka) ProduceMessage(topic string, data []byte) error {
+	if len(k.brokers) == 0 {
+		return errors.New("kafka brokers are not configured")
+	}
+	if topic == "" {
+		return errors.New("kafka topic is required")
+	}
+
+	producer, err := k.getOrCreateProducer()
+	if err != nil {
 		return err
 	}
-	defer func(p sarama.SyncProducer) {
-		if closeErr := p.Close(); closeErr != nil {
-			logrus.Errorf("Failed to close producer: %v", closeErr)
-		}
-	}(producer)
 
 	message := &sarama.ProducerMessage{
 		Topic:   topic,
@@ -62,9 +88,10 @@ func (k *Kafka) ProduceMessage(topic string, data []byte) error {
 	partition, offset, err := producer.SendMessage(message)
 	if err != nil {
 		logrus.Errorf("Failed to produce message to kafka: %v", err)
+		k.resetProducer(producer)
 		return err
 	}
 
-	logrus.Infof("Message is stored in topic(%s)/partition(%d)/offset(%d)\n", topic, partition, offset)
+	logrus.Infof("Message is stored in topic(%s)/partition(%d)/offset(%d)", topic, partition, offset)
 	return nil
 }

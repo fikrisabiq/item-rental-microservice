@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/didip/tollbooth"
 	"github.com/didip/tollbooth/limiter"
@@ -19,6 +21,8 @@ import (
 	"payment-service/constants"
 	errConstant "payment-service/constants/error"
 )
+
+const apiKeyTimestampSkew = 5 * time.Minute
 
 func HandlePanic() gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -60,19 +64,17 @@ func extractBearerToken(token string) string {
 }
 
 func responseUnauthorized(c *gin.Context, message string) {
-	c.JSON(http.StatusUnauthorized, response.Response{
+	c.AbortWithStatusJSON(http.StatusUnauthorized, response.Response{
 		Status:  constants.Error,
 		Message: message,
 	})
-	c.Abort()
 }
 
 func responseForbidden(c *gin.Context, message string) {
-	c.JSON(http.StatusForbidden, response.Response{
+	c.AbortWithStatusJSON(http.StatusForbidden, response.Response{
 		Status:  constants.Error,
 		Message: message,
 	})
-	c.Abort()
 }
 
 func validateAPIKey(c *gin.Context) error {
@@ -82,6 +84,15 @@ func validateAPIKey(c *gin.Context) error {
 	signatureKey := config.Config.SignatureKey
 
 	if apiKey == "" || requestAt == "" || serviceName == "" || signatureKey == "" {
+		return errConstant.ErrUnauthorized
+	}
+
+	reqUnix, err := strconv.ParseInt(strings.TrimSpace(requestAt), 10, 64)
+	if err != nil {
+		return errConstant.ErrUnauthorized
+	}
+	reqTime := time.Unix(reqUnix, 0)
+	if diff := time.Since(reqTime); diff > apiKeyTimestampSkew || diff < -apiKeyTimestampSkew {
 		return errConstant.ErrUnauthorized
 	}
 
@@ -129,14 +140,14 @@ func Authenticate() gin.HandlerFunc {
 			return
 		}
 
-		tokenString := extractBearerToken(token)
-		if tokenString == "" {
-			responseUnauthorized(c, errConstant.ErrUnauthorized.Error())
+		if err := validateAPIKey(c); err != nil {
+			responseUnauthorized(c, err.Error())
 			return
 		}
 
-		if err := validateAPIKey(c); err != nil {
-			responseUnauthorized(c, err.Error())
+		tokenString := extractBearerToken(token)
+		if tokenString == "" {
+			responseUnauthorized(c, errConstant.ErrInvalidToken.Error())
 			return
 		}
 
