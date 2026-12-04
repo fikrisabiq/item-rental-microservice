@@ -14,6 +14,8 @@ import (
 	"order-service/services"
 )
 
+var validate = validator.New()
+
 type OrderController struct {
 	service services.IServiceRegistry
 }
@@ -70,7 +72,6 @@ func (o *OrderController) GetAllWithPagination(c *gin.Context) {
 		return
 	}
 
-	validate := validator.New()
 	if err = validate.Struct(params); err != nil {
 		errMessage := http.StatusText(http.StatusUnprocessableEntity)
 		errorResponse := error2.ErrValidationResponse(err)
@@ -156,7 +157,6 @@ func (o *OrderController) Create(c *gin.Context) {
 		return
 	}
 
-	validate := validator.New()
 	if err = validate.Struct(request); err != nil {
 		errMessage := http.StatusText(http.StatusUnprocessableEntity)
 		errorResponse := error2.ErrValidationResponse(err)

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 )
 
@@ -111,7 +112,8 @@ func (o *OrderService) GetAllWithPagination(ctx context.Context, param *dto.Orde
 }
 
 func (o *OrderService) GetByUUID(ctx context.Context, orderUUID string) (*dto.OrderResponse, error) {
-	if _, err := uuid.Parse(orderUUID); err != nil {
+	trimmedUUID := strings.TrimSpace(orderUUID)
+	if _, err := uuid.Parse(trimmedUUID); err != nil {
 		return nil, errOrder.ErrInvalidUUID
 	}
 
@@ -120,7 +122,7 @@ func (o *OrderService) GetByUUID(ctx context.Context, orderUUID string) (*dto.Or
 		return nil, err
 	}
 
-	order, err := o.repository.GetOrder().FindByUUID(ctx, orderUUID)
+	order, err := o.repository.GetOrder().FindByUUID(ctx, trimmedUUID)
 	if err != nil {
 		return nil, err
 	}
@@ -211,7 +213,7 @@ func (o *OrderService) Create(ctx context.Context, request *dto.OrderRequest) (*
 	itemQuantities := make(map[uuid.UUID]int, len(request.ItemIDs))
 	uniqueItemIDs := make([]uuid.UUID, 0, len(request.ItemIDs))
 	for _, rawItemID := range request.ItemIDs {
-		parsedID, parseErr := uuid.Parse(rawItemID)
+		parsedID, parseErr := uuid.Parse(strings.TrimSpace(rawItemID))
 		if parseErr != nil {
 			return nil, errOrder.ErrInvalidUUID
 		}
@@ -223,6 +225,7 @@ func (o *OrderService) Create(ctx context.Context, request *dto.OrderRequest) (*
 
 	orderItems := make([]models.OrderItem, 0, len(uniqueItemIDs))
 	paymentItemDetails := make([]dto.ItemDetails, 0, len(uniqueItemIDs))
+	stockAdjustments := make([]dto.ItemStockAdjustment, 0, len(uniqueItemIDs))
 	itemNames := make([]string, 0, len(uniqueItemIDs))
 
 	for _, itemUUID := range uniqueItemIDs {
@@ -235,12 +238,17 @@ func (o *OrderService) Create(ctx context.Context, request *dto.OrderRequest) (*
 			return nil, errOrder.ErrItemNotAvailable
 		}
 
+		pricePerDay := itemData.PricePerDay.Float64()
+		if pricePerDay <= 0 {
+			return nil, errOrder.ErrItemNotAvailable
+		}
+
 		qty := itemQuantities[itemUUID]
 		if itemData.Stock < qty {
 			return nil, errOrder.ErrItemOutOfStock
 		}
 
-		unitPrice := itemData.PricePerDay.Float64() * float64(rentalDays)
+		unitPrice := pricePerDay * float64(rentalDays)
 		lineTotal := unitPrice * float64(qty)
 		totalAmount += lineTotal
 
@@ -255,7 +263,18 @@ func (o *OrderService) Create(ctx context.Context, request *dto.OrderRequest) (*
 			Amount:   unitPrice,
 			Quantity: qty,
 		})
+		stockAdjustments = append(stockAdjustments, dto.ItemStockAdjustment{
+			ItemID:   itemUUID.String(),
+			Quantity: qty,
+		})
 		itemNames = append(itemNames, itemData.Name)
+	}
+
+	if err = o.client.GetItem().AdjustStock(ctx, &dto.AdjustItemStockRequest{
+		Action: "deduct",
+		Items:  stockAdjustments,
+	}); err != nil {
+		return nil, err
 	}
 
 	err = o.repository.GetTx().Transaction(func(tx *gorm.DB) error {
@@ -315,6 +334,14 @@ func (o *OrderService) Create(ctx context.Context, request *dto.OrderRequest) (*
 		return nil
 	})
 	if err != nil {
+		restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if restoreErr := o.client.GetItem().AdjustStock(restoreCtx, &dto.AdjustItemStockRequest{
+			Action: "restore",
+			Items:  stockAdjustments,
+		}); restoreErr != nil {
+			logrus.Errorf("failed to restore item stock after order creation failure: %v", restoreErr)
+		}
 		return nil, err
 	}
 
@@ -338,7 +365,8 @@ func (o *OrderService) mapPaymentStatusToOrder(request *dto.PaymentData) (consta
 		order  *models.Order
 	)
 
-	switch request.Status {
+	normalizedStatus := constants.PaymentStatusString(strings.ToLower(strings.TrimSpace(string(request.Status))))
+	switch normalizedStatus {
 	case constants.SettlementPaymentStatus:
 		status = constants.PaymentSuccess
 		order = &models.Order{
@@ -365,6 +393,20 @@ func (o *OrderService) mapPaymentStatusToOrder(request *dto.PaymentData) (consta
 	return status, order
 }
 
+func buildStockAdjustmentsFromOrderItems(orderItems []models.OrderItem) []dto.ItemStockAdjustment {
+	adjustments := make([]dto.ItemStockAdjustment, 0, len(orderItems))
+	for _, item := range orderItems {
+		if item.Quantity <= 0 {
+			continue
+		}
+		adjustments = append(adjustments, dto.ItemStockAdjustment{
+			ItemID:   item.ItemID.String(),
+			Quantity: item.Quantity,
+		})
+	}
+	return adjustments
+}
+
 func (o *OrderService) HandlePayment(ctx context.Context, request *dto.PaymentData) error {
 	if request == nil || request.OrderID == uuid.Nil {
 		return errOrder.ErrInvalidUUID
@@ -376,13 +418,51 @@ func (o *OrderService) HandlePayment(ctx context.Context, request *dto.PaymentDa
 	}
 
 	return o.repository.GetTx().Transaction(func(tx *gorm.DB) error {
-		order, txErr := o.repository.GetOrder().FindByUUIDWithTx(ctx, tx, request.OrderID.String())
+		order, txErr := o.repository.GetOrder().FindByUUIDForUpdate(ctx, tx, request.OrderID.String())
 		if txErr != nil {
 			return txErr
 		}
 
-		if request.Status == constants.SettlementPaymentStatus && order.IsPaid && order.Status == constants.PaymentSuccess {
+		// Never downgrade a paid order.
+		if order.Status == constants.PaymentSuccess {
 			return nil
+		}
+
+		// Expired orders only transition on a late settlement (never back to pending or duplicate expire).
+		if order.Status == constants.Expired && status != constants.PaymentSuccess {
+			return nil
+		}
+
+		statusChanged := order.Status != status
+
+		if status == constants.Expired && order.Status != constants.Expired {
+			orderItems, txErr := o.repository.GetOrderItem().FindByOrderIDWithTx(ctx, tx, order.ID)
+			if txErr != nil {
+				return txErr
+			}
+			adjustments := buildStockAdjustmentsFromOrderItems(orderItems)
+			if len(adjustments) > 0 {
+				if txErr = o.client.GetItem().AdjustStock(ctx, &dto.AdjustItemStockRequest{
+					Action: "restore",
+					Items:  adjustments,
+				}); txErr != nil {
+					return txErr
+				}
+			}
+		} else if status == constants.PaymentSuccess && order.Status == constants.Expired {
+			orderItems, txErr := o.repository.GetOrderItem().FindByOrderIDWithTx(ctx, tx, order.ID)
+			if txErr != nil {
+				return txErr
+			}
+			adjustments := buildStockAdjustmentsFromOrderItems(orderItems)
+			if len(adjustments) > 0 {
+				if txErr = o.client.GetItem().AdjustStock(ctx, &dto.AdjustItemStockRequest{
+					Action: "deduct",
+					Items:  adjustments,
+				}); txErr != nil {
+					return txErr
+				}
+			}
 		}
 
 		txErr = o.repository.GetOrder().Update(ctx, tx, body, request.OrderID)
@@ -390,35 +470,16 @@ func (o *OrderService) HandlePayment(ctx context.Context, request *dto.PaymentDa
 			return txErr
 		}
 
-		txErr = o.repository.GetOrderHistory().Create(ctx, tx, &dto.OrderHistoryRequest{
-			Status:  status.GetStatusString(),
-			OrderID: order.ID,
-		})
-		if txErr != nil {
-			return txErr
-		}
-
-		if request.Status == constants.SettlementPaymentStatus {
-			orderItems, txErr := o.repository.GetOrderItem().FindByOrderIDWithTx(ctx, tx, order.ID)
+		if statusChanged {
+			txErr = o.repository.GetOrderHistory().Create(ctx, tx, &dto.OrderHistoryRequest{
+				Status:  status.GetStatusString(),
+				OrderID: order.ID,
+			})
 			if txErr != nil {
 				return txErr
 			}
-
-			itemIDs := make([]string, 0, len(orderItems))
-			for _, item := range orderItems {
-				itemIDs = append(itemIDs, item.ItemID.String())
-			}
-
-			if len(itemIDs) > 0 {
-				txErr = o.client.GetItem().UpdateStatus(ctx, &dto.UpdateItemStatusRequest{
-					ItemIDs: itemIDs,
-					Status:  constants.ItemRentedStatus,
-				})
-				if txErr != nil {
-					return txErr
-				}
-			}
 		}
+
 		return nil
 	})
 }

@@ -8,7 +8,11 @@ import (
 	configApp "order-service/config"
 )
 
-type ClientRegistry struct{}
+type ClientRegistry struct {
+	user    userClient.IUserClient
+	payment paymentClient.IPaymentClient
+	item    itemClient.IItemClient
+}
 
 type IClientRegistry interface {
 	GetUser() userClient.IUserClient
@@ -17,29 +21,36 @@ type IClientRegistry interface {
 }
 
 func NewClientRegistry() IClientRegistry {
-	return &ClientRegistry{}
+	return &ClientRegistry{
+		user: userClient.NewUserClient(
+			config.NewClientConfig(
+				config.WithBaseURL(configApp.Config.InternalService.User.Host),
+				config.WithSignatureKey(configApp.Config.InternalService.User.SignatureKey),
+			),
+		),
+		payment: paymentClient.NewPaymentClient(
+			config.NewClientConfig(
+				config.WithBaseURL(configApp.Config.InternalService.Payment.Host),
+				config.WithSignatureKey(configApp.Config.InternalService.Payment.SignatureKey),
+			),
+		),
+		item: itemClient.NewItemClient(
+			config.NewClientConfig(
+				config.WithBaseURL(configApp.Config.InternalService.Item.Host),
+				config.WithSignatureKey(configApp.Config.InternalService.Item.SignatureKey),
+			),
+		),
+	}
 }
 
 func (c *ClientRegistry) GetUser() userClient.IUserClient {
-	return userClient.NewUserClient(
-		config.NewClientConfig(
-			config.WithBaseURL(configApp.Config.InternalService.User.Host),
-			config.WithSignatureKey(configApp.Config.InternalService.User.SignatureKey),
-		))
+	return c.user
 }
 
 func (c *ClientRegistry) GetPayment() paymentClient.IPaymentClient {
-	return paymentClient.NewPaymentClient(
-		config.NewClientConfig(
-			config.WithBaseURL(configApp.Config.InternalService.Payment.Host),
-			config.WithSignatureKey(configApp.Config.InternalService.Payment.SignatureKey),
-		))
+	return c.payment
 }
 
 func (c *ClientRegistry) GetItem() itemClient.IItemClient {
-	return itemClient.NewItemClient(
-		config.NewClientConfig(
-			config.WithBaseURL(configApp.Config.InternalService.Item.Host),
-			config.WithSignatureKey(configApp.Config.InternalService.Item.SignatureKey),
-		))
+	return c.item
 }

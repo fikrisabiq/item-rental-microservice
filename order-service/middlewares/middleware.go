@@ -12,13 +12,17 @@ import (
 	"order-service/config"
 	"order-service/constants"
 	errConstant "order-service/constants/error"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/didip/tollbooth"
 	"github.com/didip/tollbooth/limiter"
 	"github.com/gin-gonic/gin"
 	"github.com/sirupsen/logrus"
 )
+
+const apiKeyTimestampSkew = 5 * time.Minute
 
 func HandlePanic() gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -60,19 +64,17 @@ func extractBearerToken(token string) string {
 }
 
 func responseUnauthorized(c *gin.Context, message string) {
-	c.JSON(http.StatusUnauthorized, response.Response{
+	c.AbortWithStatusJSON(http.StatusUnauthorized, response.Response{
 		Status:  constants.Error,
 		Message: message,
 	})
-	c.Abort()
 }
 
 func responseForbidden(c *gin.Context, message string) {
-	c.JSON(http.StatusForbidden, response.Response{
+	c.AbortWithStatusJSON(http.StatusForbidden, response.Response{
 		Status:  constants.Error,
 		Message: message,
 	})
-	c.Abort()
 }
 
 func validateAPIKey(c *gin.Context) error {
@@ -82,6 +84,15 @@ func validateAPIKey(c *gin.Context) error {
 	signatureKey := config.Config.SignatureKey
 
 	if signatureKey == "" || apiKey == "" || requestAt == "" || serviceName == "" {
+		return errConstant.ErrUnauthorized
+	}
+
+	reqUnix, err := strconv.ParseInt(strings.TrimSpace(requestAt), 10, 64)
+	if err != nil {
+		return errConstant.ErrUnauthorized
+	}
+	reqTime := time.Unix(reqUnix, 0)
+	if diff := time.Since(reqTime); diff > apiKeyTimestampSkew || diff < -apiKeyTimestampSkew {
 		return errConstant.ErrUnauthorized
 	}
 

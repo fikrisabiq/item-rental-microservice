@@ -7,8 +7,8 @@ import (
 )
 
 type OrderRequest struct {
-	ItemIDs    []string `json:"itemIDs" validate:"required,min=1,dive,uuid"`
-	RentalDays int      `json:"rentalDays" validate:"omitempty,min=1"`
+	ItemIDs    []string `json:"itemIDs" validate:"required,min=1,max=100,dive,uuid"`
+	RentalDays int      `json:"rentalDays" validate:"omitempty,min=1,max=365"`
 }
 
 type OrderRequestParam struct {

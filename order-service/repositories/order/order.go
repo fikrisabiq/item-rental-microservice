@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	errWrap "order-service/common/error"
 	errConstant "order-service/constants/error"
 	errOrder "order-service/constants/error/order"
@@ -55,6 +56,7 @@ type IOrderRepository interface {
 	FindByUserID(context.Context, string) ([]models.Order, error)
 	FindByUUID(context.Context, string) (*models.Order, error)
 	FindByUUIDWithTx(context.Context, *gorm.DB, string) (*models.Order, error)
+	FindByUUIDForUpdate(context.Context, *gorm.DB, string) (*models.Order, error)
 	Create(context.Context, *gorm.DB, *models.Order) (*models.Order, error)
 	Update(context.Context, *gorm.DB, *models.Order, uuid.UUID) error
 }
@@ -129,6 +131,28 @@ func (o *OrderRepository) FindByUUIDWithTx(ctx context.Context, tx *gorm.DB, id 
 	return &order, nil
 }
 
+func (o *OrderRepository) FindByUUIDForUpdate(ctx context.Context, tx *gorm.DB, id string) (*models.Order, error) {
+	db := tx
+	if db == nil {
+		db = o.db
+	}
+	var order models.Order
+	err := db.
+		WithContext(ctx).
+		Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("uuid = ?", id).
+		First(&order).
+		Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, errWrap.WrapError(errOrder.ErrOrderNotFound)
+		}
+		return nil, errWrap.WrapError(errConstant.ErrSQLError)
+	}
+
+	return &order, nil
+}
+
 func (o *OrderRepository) FindByUserID(ctx context.Context, userID string) ([]models.Order, error) {
 	var orders []models.Order
 	err := o.db.
@@ -144,11 +168,17 @@ func (o *OrderRepository) FindByUserID(ctx context.Context, userID string) ([]mo
 	return orders, nil
 }
 
+const orderCodeAdvisoryLockKey int64 = 982451653
+
 func (o *OrderRepository) incrementCode(ctx context.Context, tx *gorm.DB) (*string, error) {
 	db := tx
 	if db == nil {
 		db = o.db
 	}
+	if err := db.WithContext(ctx).Exec("SELECT pg_advisory_xact_lock(?)", orderCodeAdvisoryLockKey).Error; err != nil {
+		return nil, errWrap.WrapError(errConstant.ErrSQLError)
+	}
+
 	var (
 		order  models.Order
 		result string

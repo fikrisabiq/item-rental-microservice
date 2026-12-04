@@ -1,6 +1,7 @@
 package error
 
 import (
+	"errors"
 	errOrder "order-service/constants/error/order"
 )
 
@@ -14,7 +15,7 @@ func ErrMapping(err error) bool {
 	allErrors = append(allErrors, errOrder.OrderErrors...)
 
 	for _, item := range allErrors {
-		if err.Error() == item.Error() {
+		if errors.Is(err, item) || err.Error() == item.Error() {
 			return true
 		}
 	}
