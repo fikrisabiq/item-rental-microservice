@@ -14,6 +14,8 @@ import (
 	"github.com/go-playground/validator/v10"
 )
 
+var validate = validator.New()
+
 type CategoryController struct {
 	service services.IServiceRegistry
 }
@@ -43,11 +45,18 @@ func httpStatusForCategoryError(err error) int {
 	case errors.Is(err, errCategory.ErrCategoryCodeExists),
 		errors.Is(err, errCategory.ErrCategoryHasItems):
 		return http.StatusConflict
+	case errors.Is(err, errConstant.ErrTooManyRequests):
+		return http.StatusTooManyRequests
+	case errors.Is(err, errConstant.ErrInvalidUUID):
+		return http.StatusBadRequest
 	case errors.Is(err, errConstant.ErrInternalServerError),
 		errors.Is(err, errConstant.ErrSQLError):
 		return http.StatusInternalServerError
 	default:
-		return http.StatusBadRequest
+		if errConstant.ErrMapping(err) {
+			return http.StatusBadRequest
+		}
+		return http.StatusInternalServerError
 	}
 }
 
@@ -64,7 +73,6 @@ func (ctrl *CategoryController) GetAllWithPagination(c *gin.Context) {
 		return
 	}
 
-	validate := validator.New()
 	if err := validate.Struct(params); err != nil {
 		errMessage := http.StatusText(http.StatusUnprocessableEntity)
 		errorResponse := errValidation.ErrValidationResponse(err)
@@ -144,7 +152,6 @@ func (ctrl *CategoryController) Create(c *gin.Context) {
 		return
 	}
 
-	validate := validator.New()
 	if err := validate.Struct(request); err != nil {
 		errMessage := http.StatusText(http.StatusUnprocessableEntity)
 		errorResponse := errValidation.ErrValidationResponse(err)
@@ -188,7 +195,6 @@ func (ctrl *CategoryController) Update(c *gin.Context) {
 		return
 	}
 
-	validate := validator.New()
 	if err := validate.Struct(request); err != nil {
 		errMessage := http.StatusText(http.StatusUnprocessableEntity)
 		errorResponse := errValidation.ErrValidationResponse(err)

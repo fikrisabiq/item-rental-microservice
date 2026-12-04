@@ -39,6 +39,7 @@ type IItemService interface {
 	Create(context.Context, *dto.ItemRequest) (*dto.ItemResponse, error)
 	Update(context.Context, string, *dto.UpdateItemRequest) (*dto.ItemResponse, error)
 	UpdateStatus(context.Context, *dto.UpdateItemStatusRequest) error
+	AdjustStock(context.Context, *dto.AdjustItemStockRequest) error
 	Delete(context.Context, string) error
 }
 
@@ -260,8 +261,12 @@ func (i *ItemService) Create(ctx context.Context, request *dto.ItemRequest) (*dt
 	code := strings.TrimSpace(request.Code)
 	name := strings.TrimSpace(request.Name)
 	description := strings.TrimSpace(request.Description)
+	categoryUUID := strings.TrimSpace(request.CategoryID)
+	if _, err := uuid.Parse(categoryUUID); err != nil {
+		return nil, errConstant.ErrInvalidUUID
+	}
 
-	category, err := i.repository.GetCategory().FindByUUID(ctx, request.CategoryID)
+	category, err := i.repository.GetCategory().FindByUUID(ctx, categoryUUID)
 	if err != nil {
 		return nil, err
 	}
@@ -312,7 +317,12 @@ func (i *ItemService) Update(
 		return nil, err
 	}
 
-	category, err := i.repository.GetCategory().FindByUUID(ctx, request.CategoryID)
+	categoryUUID := strings.TrimSpace(request.CategoryID)
+	if _, err := uuid.Parse(categoryUUID); err != nil {
+		return nil, errConstant.ErrInvalidUUID
+	}
+
+	category, err := i.repository.GetCategory().FindByUUID(ctx, categoryUUID)
 	if err != nil {
 		return nil, err
 	}
@@ -400,7 +410,36 @@ func (i *ItemService) UpdateStatus(ctx context.Context, request *dto.UpdateItemS
 		}
 	}
 
+	if len(uniqueIDs) == 0 {
+		return errConstant.ErrInvalidUUID
+	}
+
 	return i.repository.GetItem().UpdateStatusBatch(ctx, status, uniqueIDs)
+}
+
+func (i *ItemService) AdjustStock(ctx context.Context, request *dto.AdjustItemStockRequest) error {
+	if request == nil || len(request.Items) == 0 {
+		return errConstant.ErrInvalidUUID
+	}
+
+	action := strings.ToLower(strings.TrimSpace(request.Action))
+	if action != "deduct" && action != "restore" {
+		return errItem.ErrItemInvalidStatus
+	}
+
+	quantities := make(map[string]int, len(request.Items))
+	for _, entry := range request.Items {
+		parsed, err := uuid.Parse(strings.TrimSpace(entry.ItemID))
+		if err != nil {
+			return errConstant.ErrInvalidUUID
+		}
+		if entry.Quantity <= 0 {
+			return errItem.ErrItemInsufficientStock
+		}
+		quantities[parsed.String()] += entry.Quantity
+	}
+
+	return i.repository.GetItem().AdjustStockBatch(ctx, action, quantities)
 }
 
 func (i *ItemService) Delete(ctx context.Context, itemUUID string) error {

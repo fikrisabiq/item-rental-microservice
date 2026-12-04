@@ -6,20 +6,25 @@ import (
 	config2 "item-service/config"
 )
 
-type ClientRegistry struct{}
+type ClientRegistry struct {
+	user clients.IUserClient
+}
 
 type IClientRegistry interface {
 	GetUser() clients.IUserClient
 }
 
 func NewClientRegistry() IClientRegistry {
-	return &ClientRegistry{}
+	return &ClientRegistry{
+		user: clients.NewUserClient(
+			config.NewClientConfig(
+				config.WithBaseURL(config2.Config.InternalService.User.Host),
+				config.WithSignatureKey(config2.Config.InternalService.User.SignatureKey),
+			),
+		),
+	}
 }
 
 func (c *ClientRegistry) GetUser() clients.IUserClient {
-	return clients.NewUserClient(
-		config.NewClientConfig(
-			config.WithBaseURL(config2.Config.InternalService.User.Host),
-			config.WithSignatureKey(config2.Config.InternalService.User.SignatureKey),
-		))
+	return c.user
 }

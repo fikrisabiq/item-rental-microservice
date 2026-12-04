@@ -12,13 +12,17 @@ import (
 	"item-service/constants"
 	errConstant "item-service/constants/error"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/didip/tollbooth"
 	"github.com/didip/tollbooth/limiter"
 	"github.com/gin-gonic/gin"
 	"github.com/sirupsen/logrus"
 )
+
+const apiKeyTimestampSkew = 5 * time.Minute
 
 func HandlePanic() gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -80,6 +84,15 @@ func validateAPIKey(c *gin.Context) error {
 	signatureKey := config.Config.SignatureKey
 
 	if signatureKey == "" || apiKey == "" || requestAt == "" || serviceName == "" {
+		return errConstant.ErrUnauthorized
+	}
+
+	reqUnix, err := strconv.ParseInt(strings.TrimSpace(requestAt), 10, 64)
+	if err != nil {
+		return errConstant.ErrUnauthorized
+	}
+	reqTime := time.Unix(reqUnix, 0)
+	if diff := time.Since(reqTime); diff > apiKeyTimestampSkew || diff < -apiKeyTimestampSkew {
 		return errConstant.ErrUnauthorized
 	}
 

@@ -7,6 +7,7 @@ var (
 	ErrItemCodeExists        = errors.New("item code already exists")
 	ErrItemInvalidStatus     = errors.New("invalid item status")
 	ErrItemInsufficientStock = errors.New("item stock is insufficient")
+	ErrItemNotAvailable      = errors.New("item is not available")
 )
 
 var ItemErrors = []error{
@@ -14,4 +15,5 @@ var ItemErrors = []error{
 	ErrItemCodeExists,
 	ErrItemInvalidStatus,
 	ErrItemInsufficientStock,
+	ErrItemNotAvailable,
 }

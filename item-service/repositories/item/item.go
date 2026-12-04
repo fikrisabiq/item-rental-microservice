@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type ItemRepository struct {
@@ -29,6 +30,7 @@ type IItemRepository interface {
 	Update(context.Context, string, *models.Item) (*models.Item, error)
 	UpdateStatus(context.Context, constants.ItemStatus, string) error
 	UpdateStatusBatch(context.Context, constants.ItemStatus, []string) error
+	AdjustStockBatch(context.Context, string, map[string]int) error
 	Delete(context.Context, string) error
 }
 
@@ -173,6 +175,9 @@ func (i *ItemRepository) Create(ctx context.Context, req *models.Item) (*models.
 	}
 
 	if err := i.db.WithContext(ctx).Create(&item).Error; err != nil {
+		if errors.Is(err, gorm.ErrDuplicatedKey) {
+			return nil, errItem.ErrItemCodeExists
+		}
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 
@@ -191,8 +196,15 @@ func (i *ItemRepository) Update(ctx context.Context, itemUUID string, req *model
 		"images":        req.Images,
 	}
 
-	if err := i.db.WithContext(ctx).Model(&models.Item{}).Where("uuid = ?", itemUUID).Updates(updates).Error; err != nil {
+	result := i.db.WithContext(ctx).Model(&models.Item{}).Where("uuid = ?", itemUUID).Updates(updates)
+	if result.Error != nil {
+		if errors.Is(result.Error, gorm.ErrDuplicatedKey) {
+			return nil, errItem.ErrItemCodeExists
+		}
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
+	}
+	if result.RowsAffected == 0 {
+		return nil, errWrap.WrapError(errItem.ErrItemNotFound)
 	}
 
 	return i.FindByUUID(ctx, itemUUID)
@@ -238,9 +250,76 @@ func (i *ItemRepository) UpdateStatusBatch(
 	})
 }
 
+func (i *ItemRepository) AdjustStockBatch(
+	ctx context.Context,
+	action string,
+	quantities map[string]int,
+) error {
+	itemUUIDs := make([]string, 0, len(quantities))
+	for id := range quantities {
+		itemUUIDs = append(itemUUIDs, id)
+	}
+
+	return i.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var items []models.Item
+		if err := tx.
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("uuid IN ?", itemUUIDs).
+			Order("id asc").
+			Find(&items).Error; err != nil {
+			return errWrap.WrapError(errConstant.ErrSQLError)
+		}
+		if len(items) != len(itemUUIDs) {
+			return errWrap.WrapError(errItem.ErrItemNotFound)
+		}
+
+		for _, item := range items {
+			qty := quantities[item.UUID.String()]
+			newStock := item.Stock
+			newStatus := item.Status
+
+			switch action {
+			case "deduct":
+				if item.Status != constants.Available {
+					return errWrap.WrapError(errItem.ErrItemNotAvailable)
+				}
+				if item.Stock < qty {
+					return errWrap.WrapError(errItem.ErrItemInsufficientStock)
+				}
+				newStock = item.Stock - qty
+				if newStock == 0 {
+					newStatus = constants.Rented
+				}
+			case "restore":
+				newStock = item.Stock + qty
+				if item.Status == constants.Rented && newStock > 0 {
+					newStatus = constants.Available
+				}
+			default:
+				return errWrap.WrapError(errItem.ErrItemInvalidStatus)
+			}
+
+			if err := tx.Model(&models.Item{}).
+				Where("id = ?", item.ID).
+				Updates(map[string]any{
+					"stock":  newStock,
+					"status": newStatus,
+				}).Error; err != nil {
+				return errWrap.WrapError(errConstant.ErrSQLError)
+			}
+		}
+
+		return nil
+	})
+}
+
 func (i *ItemRepository) Delete(ctx context.Context, itemUUID string) error {
-	if err := i.db.WithContext(ctx).Where("uuid = ?", itemUUID).Delete(&models.Item{}).Error; err != nil {
+	result := i.db.WithContext(ctx).Where("uuid = ?", itemUUID).Delete(&models.Item{})
+	if result.Error != nil {
 		return errWrap.WrapError(errConstant.ErrSQLError)
+	}
+	if result.RowsAffected == 0 {
+		return errWrap.WrapError(errItem.ErrItemNotFound)
 	}
 	return nil
 }

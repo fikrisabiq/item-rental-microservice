@@ -159,6 +159,9 @@ func (c *CategoryRepository) Create(ctx context.Context, req *models.Category) (
 	}
 
 	if err := c.db.WithContext(ctx).Create(&category).Error; err != nil {
+		if errors.Is(err, gorm.ErrDuplicatedKey) {
+			return nil, errCategory.ErrCategoryCodeExists
+		}
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 	return &category, nil
@@ -171,16 +174,27 @@ func (c *CategoryRepository) Update(ctx context.Context, categoryUUID string, re
 		"description": req.Description,
 	}
 
-	if err := c.db.WithContext(ctx).Model(&models.Category{}).Where("uuid = ?", categoryUUID).Updates(updates).Error; err != nil {
+	result := c.db.WithContext(ctx).Model(&models.Category{}).Where("uuid = ?", categoryUUID).Updates(updates)
+	if result.Error != nil {
+		if errors.Is(result.Error, gorm.ErrDuplicatedKey) {
+			return nil, errCategory.ErrCategoryCodeExists
+		}
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
+	}
+	if result.RowsAffected == 0 {
+		return nil, errWrap.WrapError(errCategory.ErrCategoryNotFound)
 	}
 
 	return c.FindByUUID(ctx, categoryUUID)
 }
 
 func (c *CategoryRepository) Delete(ctx context.Context, categoryUUID string) error {
-	if err := c.db.WithContext(ctx).Where("uuid = ?", categoryUUID).Delete(&models.Category{}).Error; err != nil {
+	result := c.db.WithContext(ctx).Where("uuid = ?", categoryUUID).Delete(&models.Category{})
+	if result.Error != nil {
 		return errWrap.WrapError(errConstant.ErrSQLError)
+	}
+	if result.RowsAffected == 0 {
+		return errWrap.WrapError(errCategory.ErrCategoryNotFound)
 	}
 	return nil
 }

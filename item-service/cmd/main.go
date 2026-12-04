@@ -111,7 +111,9 @@ func initR2() r2.IR2Client {
 func corsMiddleware(allowedOrigins []string) gin.HandlerFunc {
 	allowedSet := make(map[string]struct{}, len(allowedOrigins))
 	for _, origin := range allowedOrigins {
-		allowedSet[origin] = struct{}{}
+		if origin != "" {
+			allowedSet[origin] = struct{}{}
+		}
 	}
 
 	return func(c *gin.Context) {
@@ -122,7 +124,7 @@ func corsMiddleware(allowedOrigins []string) gin.HandlerFunc {
 				c.Writer.Header().Set("Vary", "Origin")
 			}
 		}
-		c.Writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, PATCH")
+		c.Writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, PATCH, OPTIONS")
 		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, x-service-name, x-request-at, x-api-key")
 		if c.Request.Method == http.MethodOptions {
 			c.AbortWithStatus(http.StatusNoContent)

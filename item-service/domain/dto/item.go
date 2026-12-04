@@ -34,6 +34,16 @@ type UpdateItemStatusRequest struct {
 	Status  constants.ItemStatusName `json:"status" validate:"required,oneof=Available Rented Maintenance"`
 }
 
+type ItemStockAdjustment struct {
+	ItemID   string `json:"itemID" validate:"required,uuid"`
+	Quantity int    `json:"quantity" validate:"required,min=1"`
+}
+
+type AdjustItemStockRequest struct {
+	Action string                `json:"action" validate:"required,oneof=deduct restore"`
+	Items  []ItemStockAdjustment `json:"items" validate:"required,min=1,dive"`
+}
+
 type ItemCategorySummary struct {
 	UUID uuid.UUID `json:"uuid"`
 	Code string    `json:"code"`

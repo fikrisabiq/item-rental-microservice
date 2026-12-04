@@ -75,6 +75,8 @@ func (c *CategoryService) GetAllWithoutPagination(ctx context.Context) ([]dto.Ca
 			Code:        category.Code,
 			Name:        category.Name,
 			Description: category.Description,
+			CreatedAt:   category.CreatedAt,
+			UpdatedAt:   category.UpdatedAt,
 		})
 	}
 

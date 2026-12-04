@@ -16,6 +16,8 @@ import (
 	"github.com/go-playground/validator/v10"
 )
 
+var validate = validator.New()
+
 type ItemController struct {
 	service services.IServiceRegistry
 }
@@ -27,6 +29,7 @@ type IItemController interface {
 	Create(*gin.Context)
 	Update(*gin.Context)
 	UpdateStatus(*gin.Context)
+	AdjustStock(*gin.Context)
 	Delete(*gin.Context)
 }
 
@@ -45,15 +48,26 @@ func httpStatusForItemError(err error) int {
 		errors.Is(err, errCategory.ErrCategoryNotFound):
 		return http.StatusNotFound
 	case errors.Is(err, errItem.ErrItemCodeExists),
-		errors.Is(err, errItem.ErrItemInsufficientStock):
+		errors.Is(err, errItem.ErrItemInsufficientStock),
+		errors.Is(err, errItem.ErrItemNotAvailable):
 		return http.StatusConflict
+	case errors.Is(err, errConstant.ErrTooManyRequests):
+		return http.StatusTooManyRequests
 	case errors.Is(err, errConstant.ErrSizeTooBig):
 		return http.StatusRequestEntityTooLarge
+	case errors.Is(err, errConstant.ErrInvalidUUID),
+		errors.Is(err, errConstant.ErrInvalidUploadFile),
+		errors.Is(err, errConstant.ErrInvalidFileType),
+		errors.Is(err, errItem.ErrItemInvalidStatus):
+		return http.StatusBadRequest
 	case errors.Is(err, errConstant.ErrInternalServerError),
 		errors.Is(err, errConstant.ErrSQLError):
 		return http.StatusInternalServerError
 	default:
-		return http.StatusBadRequest
+		if errConstant.ErrMapping(err) {
+			return http.StatusBadRequest
+		}
+		return http.StatusInternalServerError
 	}
 }
 
@@ -70,7 +84,6 @@ func (ctrl *ItemController) GetAllWithPagination(c *gin.Context) {
 		return
 	}
 
-	validate := validator.New()
 	if err := validate.Struct(params); err != nil {
 		errMessage := http.StatusText(http.StatusUnprocessableEntity)
 		errorResponse := errValidation.ErrValidationResponse(err)
@@ -155,7 +168,6 @@ func (ctrl *ItemController) Create(c *gin.Context) {
 		return
 	}
 
-	validate := validator.New()
 	if err := validate.Struct(request); err != nil {
 		errMessage := http.StatusText(http.StatusUnprocessableEntity)
 		errorResponse := errValidation.ErrValidationResponse(err)
@@ -199,7 +211,6 @@ func (ctrl *ItemController) Update(c *gin.Context) {
 		return
 	}
 
-	validate := validator.New()
 	if err := validate.Struct(request); err != nil {
 		errMessage := http.StatusText(http.StatusUnprocessableEntity)
 		errorResponse := errValidation.ErrValidationResponse(err)
@@ -243,7 +254,6 @@ func (ctrl *ItemController) UpdateStatus(c *gin.Context) {
 		return
 	}
 
-	validate := validator.New()
 	if err := validate.Struct(request); err != nil {
 		errMessage := http.StatusText(http.StatusUnprocessableEntity)
 		errorResponse := errValidation.ErrValidationResponse(err)
@@ -258,6 +268,47 @@ func (ctrl *ItemController) UpdateStatus(c *gin.Context) {
 	}
 
 	if err := ctrl.service.GetItem().UpdateStatus(c.Request.Context(), &request); err != nil {
+		response.HttpResponse(response.ParamHTTPResp{
+			Code: httpStatusForItemError(err),
+			Err:  err,
+			Gin:  c,
+		})
+		return
+	}
+
+	response.HttpResponse(response.ParamHTTPResp{
+		Code: http.StatusOK,
+		Gin:  c,
+	})
+}
+
+func (ctrl *ItemController) AdjustStock(c *gin.Context) {
+	var request dto.AdjustItemStockRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		errMessage := http.StatusText(http.StatusBadRequest)
+		response.HttpResponse(response.ParamHTTPResp{
+			Code:    http.StatusBadRequest,
+			Err:     err,
+			Message: &errMessage,
+			Gin:     c,
+		})
+		return
+	}
+
+	if err := validate.Struct(request); err != nil {
+		errMessage := http.StatusText(http.StatusUnprocessableEntity)
+		errorResponse := errValidation.ErrValidationResponse(err)
+		response.HttpResponse(response.ParamHTTPResp{
+			Code:    http.StatusUnprocessableEntity,
+			Err:     err,
+			Message: &errMessage,
+			Data:    errorResponse,
+			Gin:     c,
+		})
+		return
+	}
+
+	if err := ctrl.service.GetItem().AdjustStock(c.Request.Context(), &request); err != nil {
 		response.HttpResponse(response.ParamHTTPResp{
 			Code: httpStatusForItemError(err),
 			Err:  err,

@@ -41,6 +41,7 @@ func (r *ItemRoute) Run() {
 		r.controller.GetItem().GetAllWithPagination,
 	)
 	group.PATCH("/status", middlewares.AuthenticateWithoutToken(), r.controller.GetItem().UpdateStatus)
+	group.PATCH("/stock", middlewares.AuthenticateWithoutToken(), r.controller.GetItem().AdjustStock)
 	group.GET("/:uuid", middlewares.AuthenticateWithoutToken(), r.controller.GetItem().GetByUUID)
 	group.POST(
 		"",

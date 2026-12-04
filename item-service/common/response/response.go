@@ -26,9 +26,15 @@ type ParamHTTPResp struct {
 
 func HttpResponse(param ParamHTTPResp) {
 	if param.Err == nil {
+		message := http.StatusText(param.Code)
+		if param.Message != nil {
+			message = *param.Message
+		} else if message == "" {
+			message = http.StatusText(http.StatusOK)
+		}
 		param.Gin.JSON(param.Code, Response{
 			Status:  constants.Success,
-			Message: http.StatusText(http.StatusOK),
+			Message: message,
 			Data:    param.Data,
 			Token:   param.Token,
 		})
