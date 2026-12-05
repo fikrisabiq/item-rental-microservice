@@ -21,7 +21,11 @@ build: ## Build the service
 DOCKER_USER ?=
 
 docker-compose: ## Start the service in docker
-	docker compose up -d --build --force-recreate
+	@if [ -f config.json ]; then \
+		docker compose -f docker-compose.yaml -f docker-compose.local.yaml up -d --build --force-recreate; \
+	else \
+		docker compose up -d --build --force-recreate; \
+	fi
 
 docker-build: ## Build the Docker image with a specified tag
 	@echo "$(CYAN)Building Docker image...$(RESET)"

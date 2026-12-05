@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"item-service/clients"
 	"item-service/common/response"
@@ -164,7 +165,15 @@ func CheckRole(roles []string, client clients.IClientRegistry) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		user, err := client.GetUser().GetUserByToken(c.Request.Context())
 		if err != nil {
-			responseUnauthorized(c, errConstant.ErrUnauthorized.Error())
+			if errors.Is(err, errConstant.ErrUnauthorized) {
+				responseUnauthorized(c, errConstant.ErrUnauthorized.Error())
+				return
+			}
+			logrus.Errorf("user-service authentication lookup failed: %v", err)
+			c.AbortWithStatusJSON(http.StatusServiceUnavailable, response.Response{
+				Status:  constants.Error,
+				Message: errConstant.ErrInternalServerError.Error(),
+			})
 			return
 		}
 

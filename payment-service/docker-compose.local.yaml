@@ -1,0 +1,4 @@
+services:
+  payment-service:
+    volumes:
+      - ./config.json:/app/config.json:ro

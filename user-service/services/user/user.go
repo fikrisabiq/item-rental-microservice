@@ -55,7 +55,12 @@ func (u *UserService) Login(ctx context.Context, req *dto.LoginRequest) (*dto.Lo
 		return nil, errConstant.ErrInvalidCredentials
 	}
 
-	expirationTime := time.Now().Add(time.Duration(config.Config.JwtExpirationTime) * time.Minute).Unix()
+	now := time.Now()
+	expMinutes := config.Config.JwtExpirationTime
+	if expMinutes <= 0 {
+		return nil, errConstant.ErrInternalServerError
+	}
+	expiresAt := now.Add(time.Duration(expMinutes) * time.Minute)
 	data := &dto.UserResponse{
 		UUID:        user.UUID,
 		Name:        user.Name,
@@ -68,7 +73,11 @@ func (u *UserService) Login(ctx context.Context, req *dto.LoginRequest) (*dto.Lo
 	claims := &Claims{
 		User: data,
 		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Unix(expirationTime, 0)),
+			Subject:   user.UUID.String(),
+			Issuer:    config.Config.AppName,
+			IssuedAt:  jwt.NewNumericDate(now),
+			NotBefore: jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(expiresAt),
 		},
 	}
 
@@ -178,8 +187,24 @@ func (u *UserService) authorizeUserAccess(ctx context.Context, targetUUID string
 	if !ok || userLogin == nil {
 		return errConstant.ErrUnauthorized
 	}
-	if userLogin.UUID.String() != targetUUID && !strings.EqualFold(userLogin.Role, constants.AdminRoleCode) {
+	if userLogin.UUID.String() == targetUUID {
+		return nil
+	}
+	if !strings.EqualFold(userLogin.Role, constants.AdminRoleCode) {
 		return errConstant.ErrForbidden
+	}
+	// Re-verify live admin role in DB so demoted admins cannot rely on stale JWT claims.
+	if u.repository != nil {
+		caller, err := u.repository.GetUser().FindByUUID(ctx, userLogin.UUID.String())
+		if err != nil {
+			if errors.Is(err, errConstant.ErrUserNotFound) {
+				return errConstant.ErrUnauthorized
+			}
+			return err
+		}
+		if !strings.EqualFold(caller.Role.Code, constants.AdminRoleCode) {
+			return errConstant.ErrForbidden
+		}
 	}
 	return nil
 }

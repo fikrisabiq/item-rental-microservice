@@ -12,9 +12,6 @@ import (
 	_ "github.com/spf13/viper/remote"
 	"html/template"
 	"math"
-	"os"
-	"reflect"
-	"strconv"
 	"strings"
 )
 
@@ -105,54 +102,10 @@ func BindFromJSON(dest any, filename, path string) error {
 		return err
 	}
 
-	err = v.Unmarshal(&dest)
+	err = v.Unmarshal(dest)
 	if err != nil {
 		logrus.Errorf("failed to unmarshal: %v", err)
 		return err
-	}
-
-	return nil
-}
-
-func SetEnvFromConsulKV(v *viper.Viper) error {
-	env := make(map[string]any)
-
-	err := v.Unmarshal(&env)
-	if err != nil {
-		logrus.Errorf("failed to unmarshal: %v", err)
-		return err
-	}
-
-	for k, v := range env {
-		if v == nil {
-			continue
-		}
-
-		var (
-			valOf = reflect.ValueOf(v)
-			val   string
-		)
-
-		switch valOf.Kind() {
-		case reflect.String:
-			val = valOf.String()
-		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-			val = strconv.FormatInt(valOf.Int(), 10)
-		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-			val = strconv.FormatUint(valOf.Uint(), 10)
-		case reflect.Float32, reflect.Float64:
-			val = strconv.FormatFloat(valOf.Float(), 'f', -1, 64)
-		case reflect.Bool:
-			val = strconv.FormatBool(valOf.Bool())
-		default:
-			continue
-		}
-
-		err = os.Setenv(k, val)
-		if err != nil {
-			logrus.Errorf("failed to set env: %v", err)
-			return err
-		}
 	}
 
 	return nil
@@ -173,15 +126,9 @@ func BindFromConsul(dest any, endPoint, path string) error {
 		return err
 	}
 
-	err = v.Unmarshal(&dest)
+	err = v.Unmarshal(dest)
 	if err != nil {
 		logrus.Errorf("failed to unmarshal: %v", err)
-		return err
-	}
-
-	err = SetEnvFromConsulKV(v)
-	if err != nil {
-		logrus.Errorf("failed to set env from consul kv: %v", err)
 		return err
 	}
 

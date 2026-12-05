@@ -189,22 +189,10 @@ func (c *CategoryService) Update(
 }
 
 func (c *CategoryService) Delete(ctx context.Context, categoryUUID string) error {
-	if _, err := uuid.Parse(categoryUUID); err != nil {
+	parsed, err := uuid.Parse(strings.TrimSpace(categoryUUID))
+	if err != nil {
 		return errConstant.ErrInvalidUUID
 	}
 
-	category, err := c.repository.GetCategory().FindByUUID(ctx, categoryUUID)
-	if err != nil {
-		return err
-	}
-
-	hasItems, err := c.repository.GetCategory().HasItems(ctx, category.ID)
-	if err != nil {
-		return err
-	}
-	if hasItems {
-		return errCategory.ErrCategoryHasItems
-	}
-
-	return c.repository.GetCategory().Delete(ctx, categoryUUID)
+	return c.repository.GetCategory().Delete(ctx, parsed.String())
 }

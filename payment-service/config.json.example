@@ -3,6 +3,10 @@
   "appName": "payment-service",
   "appEnv": "local",
   "signatureKey": "",
+  "internalSignatureKey": "",
+  "internalAllowedServices": [
+    "order-service"
+  ],
   "allowedOrigins": [
     "http://localhost:3000"
   ],
@@ -12,6 +16,7 @@
     "name": "",
     "username": "",
     "password": "",
+    "sslMode": "disable",
     "maxOpenConnections": 10,
     "maxLifeTimeConnection": 10,
     "maxIdleConnections": 10,

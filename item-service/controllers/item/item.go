@@ -52,7 +52,8 @@ func httpStatusForItemError(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, errItem.ErrItemCodeExists),
 		errors.Is(err, errItem.ErrItemInsufficientStock),
-		errors.Is(err, errItem.ErrItemNotAvailable):
+		errors.Is(err, errItem.ErrItemNotAvailable),
+		errors.Is(err, errItem.ErrIdempotencyKeyConflict):
 		return http.StatusConflict
 	case errors.Is(err, errConstant.ErrTooManyRequests):
 		return http.StatusTooManyRequests

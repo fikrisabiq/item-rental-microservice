@@ -1,0 +1,4 @@
+services:
+  user-service:
+    volumes:
+      - ./config.json:/app/config.json:ro

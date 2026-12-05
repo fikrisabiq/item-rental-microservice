@@ -90,14 +90,18 @@ func (r *fakeOrderRepoRegistry) GetTx() *gorm.DB { return nil }
 type fakeItemClient struct {
 	adjustErr error
 	calls     int
+	onAdjust  func(*dto.AdjustItemStockRequest)
 }
 
 func (f *fakeItemClient) GetItemByUUID(_ context.Context, _ uuid.UUID) (*itemClient.ItemData, error) {
 	return nil, nil
 }
 
-func (f *fakeItemClient) AdjustStock(_ context.Context, _ *dto.AdjustItemStockRequest) error {
+func (f *fakeItemClient) AdjustStock(_ context.Context, req *dto.AdjustItemStockRequest) error {
 	f.calls++
+	if f.onAdjust != nil {
+		f.onAdjust(req)
+	}
 	return f.adjustErr
 }
 
@@ -211,5 +215,60 @@ func TestHandlePaymentLateSettlementTransientErrorRetries(t *testing.T) {
 	if oRepo.order.Status != constants.Expired || oRepo.order.IsPaid {
 		t.Fatalf("expected order to remain Expired/unpaid on transient error, got status=%v is_paid=%v",
 			oRepo.order.Status, oRepo.order.IsPaid)
+	}
+}
+
+func TestHandlePaymentCallsAdjustStockOutsideTxAndHandlesCancelStatus(t *testing.T) {
+	orderUUID := uuid.New()
+	var inTx bool
+	var adjustCalledInTx bool
+	var gotKey string
+
+	oRepo := &fakeOrderRepo{
+		order: &models.Order{
+			ID:            12,
+			UUID:          orderUUID,
+			Status:        constants.Pending,
+			IsPaid:        false,
+			StockRestored: false,
+		},
+	}
+	iRepo := &fakeOrderItemRepo{
+		items: []models.OrderItem{{OrderID: 12, ItemID: uuid.New(), Quantity: 2}},
+	}
+	hRepo := &fakeOrderHistoryRepo{}
+	ic := &fakeItemClient{
+		onAdjust: func(req *dto.AdjustItemStockRequest) {
+			adjustCalledInTx = inTx
+			gotKey = req.IdempotencyKey
+		},
+	}
+
+	svc := &OrderService{
+		repository: &fakeOrderRepoRegistry{order: oRepo, item: iRepo, history: hRepo},
+		client:     &fakeClientRegistry{item: ic},
+		txRunner: func(fn func(*gorm.DB) error) error {
+			inTx = true
+			defer func() { inTx = false }()
+			return fn(nil)
+		},
+	}
+
+	if err := svc.HandlePayment(context.Background(), &dto.PaymentData{
+		OrderID:   orderUUID,
+		PaymentID: uuid.New(),
+		Status:    constants.PaymentStatusString("cancel"),
+	}); err != nil {
+		t.Fatalf("unexpected error handling cancel status: %v", err)
+	}
+	if adjustCalledInTx {
+		t.Fatal("expected AdjustStock HTTP call to execute outside DB transaction")
+	}
+	if gotKey != "order:"+orderUUID.String()+":restore" {
+		t.Fatalf("unexpected canonical restore key %q", gotKey)
+	}
+	if oRepo.order.Status != constants.Expired || !oRepo.order.StockRestored {
+		t.Fatalf("expected order Expired with StockRestored=true, got status=%v restored=%v",
+			oRepo.order.Status, oRepo.order.StockRestored)
 	}
 }

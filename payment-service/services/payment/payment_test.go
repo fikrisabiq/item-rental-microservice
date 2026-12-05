@@ -14,8 +14,10 @@ import (
 	"github.com/midtrans/midtrans-go/coreapi"
 	"gorm.io/gorm"
 	midtransClient "payment-service/clients/midtrans"
+	userClients "payment-service/clients/user"
 	configApp "payment-service/config"
 	"payment-service/constants"
+	errConstant "payment-service/constants/error"
 	"payment-service/controllers/kafka"
 	"payment-service/domain/dto"
 	"payment-service/domain/models"
@@ -120,7 +122,33 @@ func TestKeyedMutexSerializesAndCleansUp(t *testing.T) {
 
 type fakePaymentRepo struct {
 	paymentRepo.IPaymentRepository
-	payment *models.Payment
+	payment        *models.Payment
+	deletedOrderID string
+}
+
+func (f *fakePaymentRepo) Create(_ context.Context, _ *gorm.DB, req *dto.PaymentRequest) (*models.Payment, error) {
+	status := constants.Initial
+	orderUUID, err := uuid.Parse(req.OrderID)
+	if err != nil {
+		return nil, errConstant.ErrInvalidUUID
+	}
+	f.payment = &models.Payment{
+		ID:          1,
+		UUID:        uuid.New(),
+		OrderID:     orderUUID,
+		UserID:      req.UserID,
+		Amount:      req.Amount,
+		Status:      &status,
+		PaymentLink: req.PaymentLink,
+		ExpiredAt:   &req.ExpiredAt,
+	}
+	return f.payment, nil
+}
+
+func (f *fakePaymentRepo) DeleteInitialByOrderID(_ context.Context, orderID string) error {
+	f.deletedOrderID = orderID
+	f.payment = nil
+	return nil
 }
 
 func (f *fakePaymentRepo) FindByOrderIDForUpdate(_ context.Context, _ *gorm.DB, _ string) (*models.Payment, error) {
@@ -208,11 +236,18 @@ type fakeKafkaRegistry struct {
 func (r *fakeKafkaRegistry) GetKafkaProducer() kafka.IKafka { return r.producer }
 
 type fakeMidtransClient struct {
-	resp *coreapi.TransactionStatusResponse
+	resp             *coreapi.TransactionStatusResponse
+	createErr        error
+	lastCreateOrder  string
+	createRedirectTo string
 }
 
-func (m *fakeMidtransClient) CreatePaymentLink(_ *dto.PaymentRequest) (*midtransClient.MidtransData, error) {
-	return nil, nil
+func (m *fakeMidtransClient) CreatePaymentLink(req *dto.PaymentRequest) (*midtransClient.MidtransData, error) {
+	m.lastCreateOrder = req.OrderID
+	if m.createErr != nil {
+		return nil, m.createErr
+	}
+	return &midtransClient.MidtransData{RedirectURL: m.createRedirectTo}, nil
 }
 
 func (m *fakeMidtransClient) CheckTransaction(_ string) (*coreapi.TransactionStatusResponse, error) {
@@ -312,4 +347,70 @@ func TestWebhookRetriesKafkaPublishAfterTransientFailure(t *testing.T) {
 	if kafkaProd.calls != 2 {
 		t.Fatalf("expected no additional Kafka publish on true duplicate (calls=2), got %d", kafkaProd.calls)
 	}
+}
+
+func TestCreateCanonicalizesUUIDRejectsNilAndCleansReservationOnMidtransError(t *testing.T) {
+	userCtx := context.WithValue(context.Background(), constants.User, &userClients.UserData{
+		UUID: uuid.New(),
+		Role: "customer",
+	})
+
+	t.Run("rejects uuid.Nil", func(t *testing.T) {
+		svc := &PaymentService{}
+		_, err := svc.Create(userCtx, &dto.PaymentRequest{
+			OrderID:   uuid.Nil.String(),
+			ExpiredAt: time.Now().Add(time.Hour),
+			Amount:    50000,
+			ItemDetails: []dto.ItemDetail{
+				{ID: uuid.New().String(), Name: "Item", Amount: 50000, Quantity: 1},
+			},
+		})
+		if !errors.Is(err, errConstant.ErrInvalidUUID) {
+			t.Fatalf("expected ErrInvalidUUID for uuid.Nil, got %v", err)
+		}
+	})
+
+	t.Run("canonicalizes uppercase UUID and deletes reservation if Midtrans fails", func(t *testing.T) {
+		rawUUID := uuid.New()
+		upperUUID := "  " + rawUUID.String()
+		// Make hexadecimal characters uppercase.
+		upperBytes := []byte(upperUUID)
+		for i, b := range upperBytes {
+			if b >= 'a' && b <= 'f' {
+				upperBytes[i] = b - ('a' - 'A')
+			}
+		}
+
+		pRepo := &fakePaymentRepo{}
+		hRepo := &fakePaymentHistoryRepo{}
+		mt := &fakeMidtransClient{createErr: errors.New("midtrans timeout")}
+		svc := &PaymentService{
+			repository: &fakePaymentRepoRegistry{payment: pRepo, history: hRepo},
+			midtrans:   mt,
+			txRunner:   func(fn func(*gorm.DB) error) error { return fn(nil) },
+		}
+
+		_, err := svc.Create(userCtx, &dto.PaymentRequest{
+			OrderID:   string(upperBytes),
+			ExpiredAt: time.Now().Add(time.Hour),
+			Amount:    50000,
+			CustomerDetail: &dto.CustomerDetail{
+				Name:  "Alice",
+				Email: "alice@example.com",
+				Phone: "08123",
+			},
+			ItemDetails: []dto.ItemDetail{
+				{ID: uuid.New().String(), Name: "Item", Amount: 50000, Quantity: 1},
+			},
+		})
+		if err == nil {
+			t.Fatal("expected error when Midtrans fails")
+		}
+		if mt.lastCreateOrder != rawUUID.String() {
+			t.Fatalf("expected canonical lowercase UUID %q sent to Midtrans, got %q", rawUUID.String(), mt.lastCreateOrder)
+		}
+		if pRepo.deletedOrderID != rawUUID.String() {
+			t.Fatalf("expected initial reservation %q to be deleted on Midtrans error, got %q", rawUUID.String(), pRepo.deletedOrderID)
+		}
+	})
 }

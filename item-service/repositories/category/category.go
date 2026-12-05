@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type CategoryRepository struct {
@@ -198,13 +199,36 @@ func (c *CategoryRepository) Update(ctx context.Context, categoryUUID string, re
 }
 
 func (c *CategoryRepository) Delete(ctx context.Context, categoryUUID string) error {
-	result := c.db.WithContext(ctx).Where("uuid = ?", categoryUUID).Delete(&models.Category{})
-	if result.Error != nil {
-		logrus.Errorf("category delete query failed: %v", result.Error)
-		return errWrap.WrapError(errConstant.ErrSQLError)
-	}
-	if result.RowsAffected == 0 {
-		return errWrap.WrapError(errCategory.ErrCategoryNotFound)
-	}
-	return nil
+	return c.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var category models.Category
+		if err := tx.
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("uuid = ?", categoryUUID).
+			First(&category).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errWrap.WrapError(errCategory.ErrCategoryNotFound)
+			}
+			logrus.Errorf("category lock for delete failed: %v", err)
+			return errWrap.WrapError(errConstant.ErrSQLError)
+		}
+
+		var itemCount int64
+		if err := tx.Model(&models.Item{}).Where("category_id = ?", category.ID).Count(&itemCount).Error; err != nil {
+			logrus.Errorf("category has items query failed during delete: %v", err)
+			return errWrap.WrapError(errConstant.ErrSQLError)
+		}
+		if itemCount > 0 {
+			return errCategory.ErrCategoryHasItems
+		}
+
+		result := tx.Where("id = ?", category.ID).Delete(&models.Category{})
+		if result.Error != nil {
+			logrus.Errorf("category delete query failed: %v", result.Error)
+			return errWrap.WrapError(errConstant.ErrSQLError)
+		}
+		if result.RowsAffected == 0 {
+			return errWrap.WrapError(errCategory.ErrCategoryNotFound)
+		}
+		return nil
+	})
 }

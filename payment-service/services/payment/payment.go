@@ -281,10 +281,11 @@ func (p *PaymentService) GetByUUID(ctx context.Context, id string) (*dto.Payment
 }
 
 func (p *PaymentService) Create(ctx context.Context, req *dto.PaymentRequest) (*dto.PaymentResponse, error) {
-	orderID := strings.TrimSpace(req.OrderID)
-	if _, err := uuid.Parse(orderID); err != nil {
+	orderUUID, err := uuid.Parse(strings.TrimSpace(req.OrderID))
+	if err != nil || orderUUID == uuid.Nil {
 		return nil, errConstant.ErrInvalidUUID
 	}
+	orderID := orderUUID.String()
 	if !req.ExpiredAt.After(time.Now()) {
 		return nil, errPayment.ErrExpireAtInvalid
 	}
@@ -316,12 +317,17 @@ func (p *PaymentService) Create(ctx context.Context, req *dto.PaymentRequest) (*
 	uid := currentUser.UUID
 	userID := &uid
 
-	existing, err := p.repository.GetPayment().FindByOrderID(ctx, orderID)
-	if err != nil && !errors.Is(err, errPayment.ErrPaymentNotFound) {
+	// Atomically reserve the order_id row via DB unique constraint before calling Midtrans to prevent TOCTOU races.
+	payment, err := p.repository.GetPayment().Create(ctx, nil, &dto.PaymentRequest{
+		OrderID:     orderID,
+		UserID:      userID,
+		Amount:      canonicalAmount,
+		Description: req.Description,
+		ExpiredAt:   req.ExpiredAt,
+		PaymentLink: "",
+	})
+	if err != nil {
 		return nil, err
-	}
-	if existing != nil {
-		return nil, errPayment.ErrPaymentAlreadyExists
 	}
 
 	reqCopy := *req
@@ -329,43 +335,45 @@ func (p *PaymentService) Create(ctx context.Context, req *dto.PaymentRequest) (*
 	reqCopy.Amount = canonicalAmount
 	midtransData, err := p.midtrans.CreatePaymentLink(&reqCopy)
 	if err != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		if delErr := p.repository.GetPayment().DeleteInitialByOrderID(cleanupCtx, orderID); delErr != nil {
+			logrus.Errorf("failed to remove initial payment reservation for order %s: %v", orderID, delErr)
+		}
+		cancel()
 		return nil, err
 	}
 
-	var (
-		txErr    error
-		payment  *models.Payment
-		response *dto.PaymentResponse
-	)
-
-	err = p.repository.GetTx().Transaction(func(tx *gorm.DB) error {
-		paymentRequest := &dto.PaymentRequest{
-			OrderID:     orderID,
-			UserID:      userID,
-			Amount:      canonicalAmount,
-			Description: req.Description,
-			ExpiredAt:   req.ExpiredAt,
-			PaymentLink: midtransData.RedirectURL,
+	redirectURL := midtransData.RedirectURL
+	var finalizeErr error
+	baseCtx := context.WithoutCancel(ctx)
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * 150 * time.Millisecond)
 		}
-		payment, txErr = p.repository.GetPayment().Create(ctx, tx, paymentRequest)
-		if txErr != nil {
-			return txErr
-		}
-
-		txErr = p.repository.GetPaymentHistory().Create(ctx, tx, &dto.PaymentHistoryRequest{
-			PaymentID: payment.ID,
-			Status:    statusString(payment.Status),
+		finalizeCtx, cancel := context.WithTimeout(baseCtx, 5*time.Second)
+		finalizeErr = p.runInTx(func(tx *gorm.DB) error {
+			if _, txErr := p.repository.GetPayment().Update(finalizeCtx, tx, orderID, &dto.UpdatePaymentRequest{
+				PaymentLink: &redirectURL,
+			}); txErr != nil {
+				return txErr
+			}
+			return p.repository.GetPaymentHistory().Create(finalizeCtx, tx, &dto.PaymentHistoryRequest{
+				PaymentID: payment.ID,
+				Status:    statusString(payment.Status),
+			})
 		})
-		if txErr != nil {
-			return txErr
+		cancel()
+		if finalizeErr == nil {
+			break
 		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
 	}
+	if finalizeErr != nil {
+		logrus.Errorf("CRITICAL: failed to persist Midtrans payment link for order %s after retries: %v", orderID, finalizeErr)
+		return nil, finalizeErr
+	}
+	payment.PaymentLink = redirectURL
 
-	response = &dto.PaymentResponse{
+	response := &dto.PaymentResponse{
 		UUID:        payment.UUID,
 		OrderID:     payment.OrderID,
 		Amount:      payment.Amount,

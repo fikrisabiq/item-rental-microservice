@@ -32,6 +32,7 @@ func NewClientRegistry() IClientRegistry {
 			config.NewClientConfig(
 				config.WithBaseURL(configApp.Config.InternalService.Payment.Host),
 				config.WithSignatureKey(configApp.Config.InternalService.Payment.SignatureKey),
+				config.WithInternalSignatureKey(configApp.Config.InternalService.Payment.InternalSignatureKey),
 			),
 		),
 		item: itemClient.NewItemClient(

@@ -57,6 +57,7 @@ type IPaymentRepository interface {
 	Create(context.Context, *gorm.DB, *dto.PaymentRequest) (*models.Payment, error)
 	Update(context.Context, *gorm.DB, string, *dto.UpdatePaymentRequest) (*models.Payment, error)
 	MarkKafkaPublished(context.Context, string, constants.PaymentStatus) error
+	DeleteInitialByOrderID(context.Context, string) error
 }
 
 func NewPaymentRepository(db *gorm.DB) IPaymentRepository {
@@ -186,7 +187,11 @@ func (p *PaymentRepository) Create(
 		Status:      &status,
 	}
 
-	err = tx.WithContext(ctx).Create(&payment).Error
+	db := tx
+	if db == nil {
+		db = p.db
+	}
+	err = db.WithContext(ctx).Create(&payment).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
 			return nil, errPayment.ErrPaymentAlreadyExists
@@ -203,6 +208,10 @@ func (p *PaymentRepository) Update(
 	orderID string,
 	req *dto.UpdatePaymentRequest,
 ) (*models.Payment, error) {
+	db := tx
+	if db == nil {
+		db = p.db
+	}
 	payment := models.Payment{
 		Status:        req.Status,
 		TransactionID: req.TransactionID,
@@ -212,8 +221,11 @@ func (p *PaymentRepository) Update(
 		Bank:          req.Bank,
 		Acquirer:      req.Acquirer,
 	}
+	if req.PaymentLink != nil {
+		payment.PaymentLink = *req.PaymentLink
+	}
 
-	result := tx.WithContext(ctx).Model(&models.Payment{}).Where("order_id = ?", orderID).Updates(&payment)
+	result := db.WithContext(ctx).Model(&models.Payment{}).Where("order_id = ?", orderID).Updates(&payment)
 	if result.Error != nil {
 		logrus.Errorf("payment update query failed for order %s: %v", orderID, result.Error)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
@@ -236,6 +248,18 @@ func (p *PaymentRepository) MarkKafkaPublished(
 		Update("kafka_published_status", status)
 	if result.Error != nil {
 		logrus.Errorf("payment mark kafka published query failed for order %s: %v", orderID, result.Error)
+		return errWrap.WrapError(errConstant.ErrSQLError)
+	}
+	return nil
+}
+
+func (p *PaymentRepository) DeleteInitialByOrderID(ctx context.Context, orderID string) error {
+	result := p.db.
+		WithContext(ctx).
+		Where("order_id = ? AND status = ? AND payment_link = ''", orderID, constants.Initial).
+		Delete(&models.Payment{})
+	if result.Error != nil {
+		logrus.Errorf("payment delete initial reservation failed for order %s: %v", orderID, result.Error)
 		return errWrap.WrapError(errConstant.ErrSQLError)
 	}
 	return nil

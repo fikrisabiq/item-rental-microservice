@@ -40,6 +40,7 @@ type PaymentRequestParam struct {
 type UpdatePaymentRequest struct {
 	TransactionID *string                  `json:"transactionID"`
 	Status        *constants.PaymentStatus `json:"status"`
+	PaymentLink   *string                  `json:"paymentLink,omitempty"`
 	PaidAt        *time.Time               `json:"paidAt"`
 	VANumber      *string                  `json:"vaNumber"`
 	Bank          *string                  `json:"bank"`

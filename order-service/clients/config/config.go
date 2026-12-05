@@ -2,6 +2,7 @@ package config
 
 import (
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -51,7 +52,7 @@ func (c *ClientConfig) InternalSignatureKey() string {
 
 func WithBaseURL(baseURL string) Option {
 	return func(c *ClientConfig) {
-		c.baseURL = baseURL
+		c.baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	}
 }
 

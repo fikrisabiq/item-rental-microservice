@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"order-service/config"
 	errOrder "order-service/constants/error/order"
 	"time"
@@ -57,9 +58,8 @@ func (c *ConsumerGroup) ConsumeClaim(session sarama.ConsumerGroupSession, claim 
 			}
 			handler, exists := c.handler[TopicName(message.Topic)]
 			if !exists {
-				logrus.Errorf("handler for topic %s not found", message.Topic)
-				session.MarkMessage(message, "no handler registered")
-				continue
+				logrus.Errorf("handler for topic %s not found; leaving message uncommitted", message.Topic)
+				return fmt.Errorf("no handler registered for kafka topic %q", message.Topic)
 			}
 
 			var err error

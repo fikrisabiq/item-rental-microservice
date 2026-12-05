@@ -49,7 +49,7 @@ func (p *PaymentRoute) Run() {
 		p.controller.GetPayment().GetByUUID,
 	)
 	group.POST("",
-		middlewares.Authenticate(),
+		middlewares.AuthenticateInternalWithToken(),
 		middlewares.CheckRole([]string{
 			constants.Customer,
 		}, p.client),

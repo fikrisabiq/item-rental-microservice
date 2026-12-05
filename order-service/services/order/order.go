@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"order-service/clients"
 	clientItem "order-service/clients/item"
 	clientPayment "order-service/clients/payment"
@@ -257,7 +258,7 @@ func (o *OrderService) Create(ctx context.Context, request *dto.OrderRequest) (*
 		}
 
 		pricePerDay := itemData.PricePerDay.Float64()
-		if pricePerDay <= 0 {
+		if math.IsNaN(pricePerDay) || math.IsInf(pricePerDay, 0) || pricePerDay <= 0 {
 			return nil, errOrder.ErrItemNotAvailable
 		}
 
@@ -332,12 +333,9 @@ func (o *OrderService) Create(ctx context.Context, request *dto.OrderRequest) (*
 	if err != nil {
 		restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		if restoreErr := o.client.GetItem().AdjustStock(restoreCtx, &dto.AdjustItemStockRequest{
-			IdempotencyKey: fmt.Sprintf("order:%s:create-db-failed:restore", orderUUID),
-			Action:         "restore",
-			Items:          stockAdjustments,
-		}); restoreErr != nil {
-			logrus.Errorf("failed to restore item stock after order creation failure: %v", restoreErr)
+		if restoreErr := o.restoreStockWithRetry(restoreCtx, orderUUID, stockAdjustments); restoreErr != nil {
+			logrus.Errorf("failed to restore item stock after order creation failure for order %s (manual reconciliation required): %v",
+				orderUUID, restoreErr)
 		}
 		return nil, err
 	}
@@ -360,7 +358,8 @@ func (o *OrderService) Create(ctx context.Context, request *dto.OrderRequest) (*
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()
 
-		if txCleanupErr := o.repository.GetTx().Transaction(func(tx *gorm.DB) error {
+		var shouldRestore bool
+		if txCleanupErr := o.runInTx(func(tx *gorm.DB) error {
 			lockedOrder, lockErr := o.repository.GetOrder().FindByUUIDForUpdate(cleanupCtx, tx, order.UUID.String())
 			if lockErr != nil {
 				return lockErr
@@ -373,22 +372,9 @@ func (o *OrderService) Create(ctx context.Context, request *dto.OrderRequest) (*
 				return nil
 			}
 
-			stockRestored := lockedOrder.StockRestored
-			if !stockRestored {
-				if restoreErr := o.client.GetItem().AdjustStock(cleanupCtx, &dto.AdjustItemStockRequest{
-					IdempotencyKey: fmt.Sprintf("order:%s:create-payment-failed:restore", order.UUID),
-					Action:         "restore",
-					Items:          stockAdjustments,
-				}); restoreErr != nil {
-					logrus.Errorf("failed to restore item stock after payment link creation failure: %v", restoreErr)
-				} else {
-					stockRestored = true
-				}
-			}
-
+			shouldRestore = !lockedOrder.StockRestored
 			if updateErr := o.repository.GetOrder().UpdateFields(cleanupCtx, tx, map[string]any{
-				"status":         constants.Expired,
-				"stock_restored": stockRestored,
+				"status": constants.Expired,
 			}, order.UUID); updateErr != nil {
 				return updateErr
 			}
@@ -400,16 +386,36 @@ func (o *OrderService) Create(ctx context.Context, request *dto.OrderRequest) (*
 			logrus.Errorf("failed to mark order %s expired after payment creation failure: %v", order.UUID, txCleanupErr)
 		}
 
+		// Execute external HTTP stock restore outside DB transaction to avoid holding row locks/connections.
+		if shouldRestore {
+			if restoreErr := o.restoreStockWithRetry(cleanupCtx, order.UUID, stockAdjustments); restoreErr != nil {
+				logrus.Errorf("failed to restore item stock after payment link creation failure for order %s (manual reconciliation required): %v",
+					order.UUID, restoreErr)
+			} else if markErr := o.runInTx(func(tx *gorm.DB) error {
+				lockedOrder, lockErr := o.repository.GetOrder().FindByUUIDForUpdate(cleanupCtx, tx, order.UUID.String())
+				if lockErr != nil {
+					return lockErr
+				}
+				if lockedOrder.Status != constants.Expired {
+					logrus.Warnf("order %s transitioned to %s during cleanup restore; keeping stock_restored=%v",
+						order.UUID, lockedOrder.Status.GetStatusString(), lockedOrder.StockRestored)
+					return nil
+				}
+				return o.repository.GetOrder().UpdateFields(cleanupCtx, tx, map[string]any{
+					"stock_restored": true,
+				}, order.UUID)
+			}); markErr != nil {
+				logrus.Errorf("failed to persist stock_restored=true for order %s: %v", order.UUID, markErr)
+			}
+		}
+
 		return nil, err
 	}
 
-	persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer persistCancel()
-	if updateErr := o.repository.GetOrder().UpdateFields(persistCtx, nil, map[string]any{
-		"payment_id": paymentResponse.UUID,
-	}, order.UUID); updateErr != nil {
-		logrus.Errorf("failed to save payment ID %s for order %s: %v", paymentResponse.UUID, order.UUID, updateErr)
-		return nil, updateErr
+	if updateErr := o.persistPaymentIDWithRetry(ctx, order.UUID, paymentResponse.UUID); updateErr != nil {
+		// Payment link is already active and stock is deducted; Kafka payment callbacks will backfill payment_id.
+		logrus.Errorf("CRITICAL: failed to save payment ID %s for order %s after retries (will be backfilled by payment callback): %v",
+			paymentResponse.UUID, order.UUID, updateErr)
 	}
 
 	response := dto.OrderResponse{
@@ -426,6 +432,57 @@ func (o *OrderService) Create(ctx context.Context, request *dto.OrderRequest) (*
 	return &response, nil
 }
 
+func (o *OrderService) restoreStockWithRetry(
+	ctx context.Context,
+	orderUUID uuid.UUID,
+	items []dto.ItemStockAdjustment,
+) error {
+	req := &dto.AdjustItemStockRequest{
+		IdempotencyKey: fmt.Sprintf("order:%s:restore", orderUUID),
+		Action:         "restore",
+		Items:          items,
+	}
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			delay := time.Duration(attempt) * 150 * time.Millisecond
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(delay):
+			}
+		}
+		lastErr = o.client.GetItem().AdjustStock(ctx, req)
+		if lastErr == nil || isPermanentStockReconciliationError(lastErr) {
+			return lastErr
+		}
+	}
+	return lastErr
+}
+
+func (o *OrderService) persistPaymentIDWithRetry(
+	ctx context.Context,
+	orderUUID uuid.UUID,
+	paymentID uuid.UUID,
+) error {
+	var lastErr error
+	baseCtx := context.WithoutCancel(ctx)
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * 150 * time.Millisecond)
+		}
+		persistCtx, cancel := context.WithTimeout(baseCtx, 5*time.Second)
+		lastErr = o.repository.GetOrder().UpdateFields(persistCtx, nil, map[string]any{
+			"payment_id": paymentID,
+		}, orderUUID)
+		cancel()
+		if lastErr == nil {
+			return nil
+		}
+	}
+	return lastErr
+}
+
 func (o *OrderService) mapPaymentStatusToOrder(request *dto.PaymentData) (constants.OrderStatus, *models.Order) {
 	var (
 		status constants.OrderStatus
@@ -434,7 +491,7 @@ func (o *OrderService) mapPaymentStatusToOrder(request *dto.PaymentData) (consta
 
 	normalizedStatus := constants.PaymentStatusString(strings.ToLower(strings.TrimSpace(string(request.Status))))
 	switch normalizedStatus {
-	case constants.SettlementPaymentStatus:
+	case constants.SettlementPaymentStatus, "capture":
 		status = constants.PaymentSuccess
 		order = &models.Order{
 			IsPaid:    true,
@@ -442,7 +499,7 @@ func (o *OrderService) mapPaymentStatusToOrder(request *dto.PaymentData) (consta
 			PaidAt:    request.PaidAt,
 			Status:    status,
 		}
-	case constants.ExpirePaymentStatus:
+	case constants.ExpirePaymentStatus, "cancel", "deny", "failure":
 		status = constants.Expired
 		order = &models.Order{
 			IsPaid:    false,
@@ -481,104 +538,118 @@ func (o *OrderService) HandlePayment(ctx context.Context, request *dto.PaymentDa
 
 	status, body := o.mapPaymentStatusToOrder(request)
 	if body == nil {
+		logrus.Warnf("ignoring unsupported payment status %q for order %s", request.Status, request.OrderID)
 		return nil
 	}
 
+	var (
+		stockAction    string
+		idempotencyKey string
+		adjustments    []dto.ItemStockAdjustment
+		skipUpdate     bool
+	)
+
+	// Phase 1 (short tx): inspect order under FOR UPDATE and collect stock adjustment plan without performing HTTP I/O.
+	if err := o.runInTx(func(tx *gorm.DB) error {
+		order, txErr := o.repository.GetOrder().FindByUUIDForUpdate(ctx, tx, request.OrderID.String())
+		if txErr != nil {
+			return txErr
+		}
+
+		if order.Status == constants.PaymentSuccess {
+			if status == constants.PaymentSuccess && order.StockRestored {
+				stockAction = "deduct"
+				idempotencyKey = fmt.Sprintf("order:%s:settlement:deduct", request.OrderID)
+			} else {
+				skipUpdate = true
+				return nil
+			}
+		} else if order.Status == constants.Expired && status != constants.PaymentSuccess {
+			if status == constants.Expired && !order.StockRestored {
+				stockAction = "restore"
+				idempotencyKey = fmt.Sprintf("order:%s:restore", request.OrderID)
+			} else {
+				skipUpdate = true
+				return nil
+			}
+		} else if status == constants.Expired && !order.StockRestored {
+			stockAction = "restore"
+			idempotencyKey = fmt.Sprintf("order:%s:restore", request.OrderID)
+		} else if status == constants.PaymentSuccess && order.StockRestored {
+			stockAction = "deduct"
+			idempotencyKey = fmt.Sprintf("order:%s:settlement:deduct", request.OrderID)
+		}
+
+		if stockAction != "" {
+			orderItems, itemErr := o.repository.GetOrderItem().FindByOrderIDWithTx(ctx, tx, order.ID)
+			if itemErr != nil {
+				return itemErr
+			}
+			adjustments = buildStockAdjustmentsFromOrderItems(orderItems)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	if skipUpdate {
+		return nil
+	}
+
+	// Phase 2 (no DB lock held): call item-service for stock adjustment.
+	stockAdjusted := false
+	if stockAction != "" && len(adjustments) > 0 {
+		stockCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		adjErr := o.client.GetItem().AdjustStock(stockCtx, &dto.AdjustItemStockRequest{
+			IdempotencyKey: idempotencyKey,
+			Action:         stockAction,
+			Items:          adjustments,
+		})
+		cancel()
+		if adjErr != nil {
+			if !isPermanentStockReconciliationError(adjErr) {
+				logrus.Errorf("stock %s transiently failed for order %s, retrying: %v",
+					stockAction, request.OrderID, adjErr)
+				return adjErr
+			}
+			logrus.Errorf("stock %s conflict for order %s; persisting payment status %s for manual reconciliation: %v",
+				stockAction, request.OrderID, status.GetStatusString(), adjErr)
+		} else {
+			stockAdjusted = true
+		}
+	}
+
+	// Phase 3 (short tx): re-lock order and persist final status/stock_restored state.
 	return o.runInTx(func(tx *gorm.DB) error {
 		order, txErr := o.repository.GetOrder().FindByUUIDForUpdate(ctx, tx, request.OrderID.String())
 		if txErr != nil {
 			return txErr
 		}
 
-		adjustStockLocked := func(action, idempotencyKey string) (bool, error) {
-			orderItems, itemErr := o.repository.GetOrderItem().FindByOrderIDWithTx(ctx, tx, order.ID)
-			if itemErr != nil {
-				return false, itemErr
-			}
-			adjustments := buildStockAdjustmentsFromOrderItems(orderItems)
-			if len(adjustments) == 0 {
-				return false, nil
-			}
-
-			stockCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			defer cancel()
-			if err := o.client.GetItem().AdjustStock(stockCtx, &dto.AdjustItemStockRequest{
-				IdempotencyKey: idempotencyKey,
-				Action:         action,
-				Items:          adjustments,
-			}); err != nil {
-				return false, err
-			}
-			return true, nil
-		}
-
-		// Never downgrade a paid order, but finish pending stock re-deduction if a prior retry failed.
 		if order.Status == constants.PaymentSuccess {
-			if status == constants.PaymentSuccess && order.StockRestored {
-				adjusted, adjErr := adjustStockLocked("deduct", fmt.Sprintf("order:%s:settlement:deduct", request.OrderID))
-				if adjErr != nil {
-					if isPermanentStockReconciliationError(adjErr) {
-						logrus.Errorf("late settlement stock re-deduction conflict for paid order %s (manual reconciliation/refund required): %v",
-							request.OrderID, adjErr)
-						return nil
-					}
-					return adjErr
-				}
-				if adjusted {
-					return o.repository.GetOrder().UpdateFields(ctx, tx, map[string]any{
-						"stock_restored": false,
-					}, request.OrderID)
-				}
+			if status == constants.PaymentSuccess && order.StockRestored && stockAction == "deduct" && stockAdjusted {
+				return o.repository.GetOrder().UpdateFields(ctx, tx, map[string]any{
+					"stock_restored": false,
+				}, request.OrderID)
 			}
 			return nil
 		}
 
-		// Expired orders only transition on a late settlement, or retry unfinished stock restore.
 		if order.Status == constants.Expired && status != constants.PaymentSuccess {
-			if status == constants.Expired && !order.StockRestored {
-				adjusted, adjErr := adjustStockLocked("restore", fmt.Sprintf("order:%s:expire:restore", request.OrderID))
-				if adjErr != nil {
-					if isPermanentStockReconciliationError(adjErr) {
-						logrus.Errorf("expired order %s stock restore failed permanently (manual reconciliation required): %v",
-							request.OrderID, adjErr)
-						return nil
-					}
-					return adjErr
-				}
-				if adjusted {
-					return o.repository.GetOrder().UpdateFields(ctx, tx, map[string]any{
-						"stock_restored": true,
-					}, request.OrderID)
-				}
+			if status == constants.Expired && !order.StockRestored && stockAction == "restore" && stockAdjusted {
+				return o.repository.GetOrder().UpdateFields(ctx, tx, map[string]any{
+					"stock_restored": true,
+				}, request.OrderID)
 			}
 			return nil
 		}
 
 		statusChanged := order.Status != status
 		stockRestored := order.StockRestored
-
-		if status == constants.Expired && !order.StockRestored {
-			adjusted, adjErr := adjustStockLocked("restore", fmt.Sprintf("order:%s:expire:restore", request.OrderID))
-			if adjErr != nil {
-				if !isPermanentStockReconciliationError(adjErr) {
-					return adjErr
-				}
-				logrus.Errorf("order %s expire stock restore failed permanently; persisting expired status with stock_restored=false (manual reconciliation required): %v",
-					request.OrderID, adjErr)
-			} else if adjusted {
+		if stockAdjusted {
+			if stockAction == "restore" {
 				stockRestored = true
-			}
-		} else if status == constants.PaymentSuccess && order.StockRestored {
-			adjusted, adjErr := adjustStockLocked("deduct", fmt.Sprintf("order:%s:settlement:deduct", request.OrderID))
-			if adjErr != nil {
-				if !isPermanentStockReconciliationError(adjErr) {
-					logrus.Errorf("late settlement stock re-deduction transiently failed for order %s, retrying: %v",
-						request.OrderID, adjErr)
-					return adjErr
-				}
-				logrus.Errorf("late settlement stock re-deduction conflict for order %s; persisting paid status with stock_restored=true (manual reconciliation/refund required): %v",
-					request.OrderID, adjErr)
-			} else if adjusted {
+			} else if stockAction == "deduct" {
 				stockRestored = false
 			}
 		}

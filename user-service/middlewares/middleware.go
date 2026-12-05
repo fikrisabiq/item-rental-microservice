@@ -113,14 +113,18 @@ func validateBearerToken(c *gin.Context, token string) error {
 	}
 
 	claims := &services.Claims{}
-	tokenJwt, err := jwt.ParseWithClaims(tokenString, claims, func(t *jwt.Token) (any, error) {
-		_, ok := t.Method.(*jwt.SigningMethodHMAC)
-		if !ok {
-			return nil, errConstant.ErrInvalidToken
-		}
-		jwtSecret := []byte(config.Config.JwtSecretKey)
-		return jwtSecret, nil
-	})
+	tokenJwt, err := jwt.ParseWithClaims(
+		tokenString,
+		claims,
+		func(t *jwt.Token) (any, error) {
+			if t.Method != jwt.SigningMethodHS256 {
+				return nil, errConstant.ErrInvalidToken
+			}
+			return []byte(config.Config.JwtSecretKey), nil
+		},
+		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+		jwt.WithExpirationRequired(),
+	)
 
 	if err != nil || !tokenJwt.Valid || claims.User == nil {
 		return errConstant.ErrUnauthorized

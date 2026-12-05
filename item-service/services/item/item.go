@@ -354,28 +354,26 @@ func (i *ItemService) Update(
 	}
 
 	var (
-		imageURLs    []string
-		uploadedKeys []string
-		oldImages    []string
+		imageURLs     []string
+		uploadedKeys  []string
+		replaceImages bool
 	)
-	if len(request.Images) == 0 {
-		imageURLs = item.Images
-	} else {
+	if len(request.Images) > 0 {
 		imageURLs, uploadedKeys, err = i.uploadImages(ctx, request.Images)
 		if err != nil {
 			return nil, err
 		}
-		oldImages = item.Images
+		replaceImages = true
 	}
 
-	updated, err := i.repository.GetItem().Update(ctx, itemUUID, &models.Item{
+	updated, replacedImages, err := i.repository.GetItem().Update(ctx, itemUUID, &models.Item{
 		CategoryID:  category.ID,
 		Code:        code,
 		Name:        name,
 		Description: description,
 		PricePerDay: request.PricePerDay,
 		Images:      imageURLs,
-	}, request.Stock, explicitStatus)
+	}, request.Stock, explicitStatus, replaceImages)
 	if err != nil {
 		if len(uploadedKeys) > 0 {
 			i.cleanupUploadedKeys(context.WithoutCancel(ctx), uploadedKeys)
@@ -383,8 +381,8 @@ func (i *ItemService) Update(
 		return nil, err
 	}
 
-	if len(oldImages) > 0 {
-		i.cleanupImageURLs(ctx, oldImages)
+	if len(replacedImages) > 0 {
+		i.cleanupImageURLs(context.WithoutCancel(ctx), replacedImages)
 	}
 
 	response := mapItemToResponse(*updated)

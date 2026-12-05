@@ -12,6 +12,7 @@
     "name": "",
     "username": "",
     "password": "",
+    "sslMode": "disable",
     "maxOpenConnections": 10,
     "maxLifeTimeConnection": 10,
     "maxIdleConnections": 10,
@@ -31,7 +32,8 @@
     },
     "payment": {
       "host": "http://localhost:8003",
-      "signatureKey": ""
+      "signatureKey": "",
+      "internalSignatureKey": ""
     }
   },
   "kafka": {

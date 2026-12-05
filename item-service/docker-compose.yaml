@@ -1,13 +1,15 @@
-name: item-rental-app
+name: item-service
 services:
   item-service:
     container_name: item-service
     image: ${DOCKER_IMAGE:-item-service:latest}
     build: .
+    restart: unless-stopped
     ports:
       - "8002:8002"
     env_file:
-      - .env
+      - path: .env
+        required: false
     networks:
       - local-network
 

@@ -14,7 +14,10 @@ import (
 )
 
 func RunUserSeeder(db *gorm.DB) {
-	adminPassword := os.Getenv("SEED_ADMIN_PASSWORD")
+	adminPassword := strings.TrimSpace(os.Getenv("SEED_ADMIN_PASSWORD"))
+	if adminPassword == "" {
+		adminPassword = strings.TrimSpace(config.Config.SeedAdminPassword)
+	}
 	if adminPassword == "" {
 		if !strings.EqualFold(config.Config.AppEnv, "local") {
 			logrus.Warn("SEED_ADMIN_PASSWORD is not set; skipping admin user seeder")

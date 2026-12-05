@@ -61,12 +61,18 @@ func (u *UserClient) getUser(ctx context.Context, endpoint string) (*UserData, e
 
 	var response UserResponse
 	if err := json.NewDecoder(resp.Body).Decode(&response); err != nil {
+		if resp.StatusCode == http.StatusUnauthorized {
+			return nil, errConstant.ErrUnauthorized
+		}
 		if resp.StatusCode != http.StatusOK {
 			return nil, fmt.Errorf("user response: HTTP %d", resp.StatusCode)
 		}
 		return nil, err
 	}
 
+	if resp.StatusCode == http.StatusUnauthorized {
+		return nil, errConstant.ErrUnauthorized
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("user response: %s", response.Message)
 	}

@@ -3,8 +3,7 @@ package kafka
 import (
 	"order-service/config"
 	"order-service/controllers/kafka"
-	kafka2 "order-service/controllers/kafka/payment"
-	"slices"
+	"strings"
 )
 
 type Kafka struct {
@@ -25,7 +24,11 @@ func (k *Kafka) Register() {
 }
 
 func (k *Kafka) paymentHandler() {
-	if slices.Contains(config.Config.Kafka.Topics, kafka2.PaymentTopic) {
-		k.consumer.RegisterHandler(kafka2.PaymentTopic, k.kafka.GetPayment().HandlePayment)
+	for _, topic := range config.Config.Kafka.Topics {
+		trimmed := strings.TrimSpace(topic)
+		if trimmed == "" {
+			continue
+		}
+		k.consumer.RegisterHandler(TopicName(trimmed), k.kafka.GetPayment().HandlePayment)
 	}
 }
