@@ -24,9 +24,9 @@ func TestIsPermanentMessageError(t *testing.T) {
 		{"wrapped invalid kafka payload", fmt.Errorf("%w: invalid UUID length", errOrder.ErrInvalidKafkaPayload), true},
 		{"invalid uuid", errOrder.ErrInvalidUUID, true},
 		{"order not found", errOrder.ErrOrderNotFound, true},
-		{"item out of stock", errOrder.ErrItemOutOfStock, true},
-		{"item not available", errOrder.ErrItemNotAvailable, true},
-		{"item not found", errOrder.ErrItemNotFound, true},
+		{"item out of stock", errOrder.ErrItemOutOfStock, false},
+		{"item not available", errOrder.ErrItemNotAvailable, false},
+		{"item not found", errOrder.ErrItemNotFound, false},
 		{"transient db/network error", errors.New("connection refused"), false},
 	}
 

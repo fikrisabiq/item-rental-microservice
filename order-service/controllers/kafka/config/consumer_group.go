@@ -44,10 +44,7 @@ func isPermanentMessageError(err error) bool {
 		errors.As(err, &timeParseErr) ||
 		errors.Is(err, errOrder.ErrInvalidKafkaPayload) ||
 		errors.Is(err, errOrder.ErrInvalidUUID) ||
-		errors.Is(err, errOrder.ErrOrderNotFound) ||
-		errors.Is(err, errOrder.ErrItemOutOfStock) ||
-		errors.Is(err, errOrder.ErrItemNotAvailable) ||
-		errors.Is(err, errOrder.ErrItemNotFound)
+		errors.Is(err, errOrder.ErrOrderNotFound)
 }
 
 func (c *ConsumerGroup) ConsumeClaim(session sarama.ConsumerGroupSession, claim sarama.ConsumerGroupClaim) error {

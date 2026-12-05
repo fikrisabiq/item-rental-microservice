@@ -9,10 +9,7 @@ import (
 )
 
 type Registry struct {
-	repository repositories.IRepositoryRegistry
-	r2         r2.IR2Client
-	kafka      kafka.IKafkaRegistry
-	midtrans   clients.IMidtransClient
+	payment services.IPaymentService
 }
 
 type IServiceRegistry interface {
@@ -26,13 +23,10 @@ func NewServiceRegistry(
 	midtrans clients.IMidtransClient,
 ) IServiceRegistry {
 	return &Registry{
-		repository: repository,
-		r2:         r2Client,
-		kafka:      kafka,
-		midtrans:   midtrans,
+		payment: services.NewPaymentService(repository, r2Client, kafka, midtrans),
 	}
 }
 
 func (r *Registry) GetPayment() services.IPaymentService {
-	return services.NewPaymentService(r.repository, r.r2, r.kafka, r.midtrans)
+	return r.payment
 }

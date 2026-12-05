@@ -56,6 +56,7 @@ type IPaymentRepository interface {
 	FindByOrderIDForUpdate(context.Context, *gorm.DB, string) (*models.Payment, error)
 	Create(context.Context, *gorm.DB, *dto.PaymentRequest) (*models.Payment, error)
 	Update(context.Context, *gorm.DB, string, *dto.UpdatePaymentRequest) (*models.Payment, error)
+	MarkKafkaPublished(context.Context, string, constants.PaymentStatus) error
 }
 
 func NewPaymentRepository(db *gorm.DB) IPaymentRepository {
@@ -221,4 +222,21 @@ func (p *PaymentRepository) Update(
 		return nil, errWrap.WrapError(errPayment.ErrPaymentNotFound)
 	}
 	return &payment, nil
+}
+
+func (p *PaymentRepository) MarkKafkaPublished(
+	ctx context.Context,
+	orderID string,
+	status constants.PaymentStatus,
+) error {
+	result := p.db.
+		WithContext(ctx).
+		Model(&models.Payment{}).
+		Where("order_id = ? AND status = ?", orderID, status).
+		Update("kafka_published_status", status)
+	if result.Error != nil {
+		logrus.Errorf("payment mark kafka published query failed for order %s: %v", orderID, result.Error)
+		return errWrap.WrapError(errConstant.ErrSQLError)
+	}
+	return nil
 }

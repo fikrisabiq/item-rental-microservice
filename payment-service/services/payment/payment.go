@@ -32,12 +32,55 @@ import (
 	"payment-service/repositories"
 )
 
+type lockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+type keyedMutex struct {
+	mu      sync.Mutex
+	entries map[string]*lockEntry
+}
+
+func (k *keyedMutex) lock(key string) func() {
+	k.mu.Lock()
+	if k.entries == nil {
+		k.entries = make(map[string]*lockEntry)
+	}
+	entry, ok := k.entries[key]
+	if !ok {
+		entry = &lockEntry{}
+		k.entries[key] = entry
+	}
+	entry.refs++
+	k.mu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		k.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(k.entries, key)
+		}
+		k.mu.Unlock()
+	}
+}
+
 type PaymentService struct {
 	repository   repositories.IRepositoryRegistry
 	r2           r2.IR2Client
 	kafka        kafka.IKafkaRegistry
 	midtrans     clients.IMidtransClient
-	invoiceLocks sync.Map
+	invoiceLocks keyedMutex
+	txRunner     func(func(*gorm.DB) error) error
+}
+
+func (p *PaymentService) runInTx(fn func(*gorm.DB) error) error {
+	if p.txRunner != nil {
+		return p.txRunner(fn)
+	}
+	return p.repository.GetTx().Transaction(fn)
 }
 
 type IPaymentService interface {
@@ -539,7 +582,7 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 		skipKafka          bool
 	)
 
-	err = p.repository.GetTx().Transaction(func(tx *gorm.DB) error {
+	err = p.runInTx(func(tx *gorm.DB) error {
 		existingPayment, txErr := p.repository.GetPayment().FindByOrderIDForUpdate(ctx, tx, orderIDStr)
 		if txErr != nil {
 			return txErr
@@ -551,6 +594,7 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 
 		alreadyHasInvoice := existingPayment.InvoiceLink != nil && *existingPayment.InvoiceLink != ""
 		statusChanged := existingPayment.Status == nil || *existingPayment.Status != status
+		kafkaAlreadyPublished := existingPayment.KafkaPublishedStatus != nil && *existingPayment.KafkaPublishedStatus == status
 
 		if existingPayment.Status != nil {
 			currentStatus := *existingPayment.Status
@@ -565,18 +609,20 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 			if currentStatus == constants.Expire && status == constants.Settlement {
 				logrus.Warnf("late settlement received for expired payment order %s", orderIDStr)
 			}
-			// Idempotent skip for duplicate same-status webhooks.
+			// Idempotent skip for duplicate same-status webhooks only when Kafka delivery was already confirmed.
 			if !statusChanged {
-				skipKafka = true
-				if status == constants.Settlement && !alreadyHasInvoice {
+				skipKafka = kafkaAlreadyPublished
+				needInvoice = status == constants.Settlement && !alreadyHasInvoice
+				if !skipKafka || needInvoice {
 					paymentAfterUpdate = existingPayment
-					if existingPayment.PaidAt != nil {
-						paidAt = existingPayment.PaidAt
-					} else {
-						settledAt := parseSettlementTime(effectiveSettlementTime)
-						paidAt = &settledAt
+					if status == constants.Settlement {
+						if existingPayment.PaidAt != nil {
+							paidAt = existingPayment.PaidAt
+						} else {
+							settledAt := parseSettlementTime(effectiveSettlementTime)
+							paidAt = &settledAt
+						}
 					}
-					needInvoice = true
 				}
 				return nil
 			}
@@ -661,7 +707,7 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 			logrus.Errorf("invoice generation failed for order %s: %v", orderIDStr, invErr)
 			// Publish status event even if invoice generation transiently failed; subsequent retries can regenerate invoice.
 			if !skipKafka {
-				if kafkaErr := p.produceToKafka(normalizedStatusStr, paymentAfterUpdate, paidAt); kafkaErr != nil {
+				if kafkaErr := p.publishAndMarkKafka(ctx, orderIDStr, status, normalizedStatusStr, paymentAfterUpdate, paidAt); kafkaErr != nil {
 					return kafkaErr
 				}
 			}
@@ -673,17 +719,27 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 		return nil
 	}
 
-	err = p.produceToKafka(normalizedStatusStr, paymentAfterUpdate, paidAt)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return p.publishAndMarkKafka(ctx, orderIDStr, status, normalizedStatusStr, paymentAfterUpdate, paidAt)
 }
 
-func (p *PaymentService) orderInvoiceLock(orderID string) *sync.Mutex {
-	val, _ := p.invoiceLocks.LoadOrStore(orderID, &sync.Mutex{})
-	return val.(*sync.Mutex)
+func (p *PaymentService) publishAndMarkKafka(
+	ctx context.Context,
+	orderIDStr string,
+	status constants.PaymentStatus,
+	normalizedStatus constants.PaymentStatusString,
+	payment *models.Payment,
+	paidAt *time.Time,
+) error {
+	if err := p.produceToKafka(normalizedStatus, payment, paidAt); err != nil {
+		return err
+	}
+	markCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := p.repository.GetPayment().MarkKafkaPublished(markCtx, orderIDStr, status); err != nil {
+		logrus.Warnf("failed to persist kafka_published_status=%s for order %s (event already published): %v",
+			normalizedStatus, orderIDStr, err)
+	}
+	return nil
 }
 
 func (p *PaymentService) generateAndStoreInvoice(
@@ -693,12 +749,14 @@ func (p *PaymentService) generateAndStoreInvoice(
 	payment *models.Payment,
 	paidAt *time.Time,
 ) error {
-	mu := p.orderInvoiceLock(orderIDStr)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := p.invoiceLocks.lock(orderIDStr)
+	defer unlock()
 
 	latest, err := p.repository.GetPayment().FindByOrderID(ctx, orderIDStr)
-	if err == nil && latest != nil && latest.InvoiceLink != nil && *latest.InvoiceLink != "" {
+	if err != nil && !errors.Is(err, errPayment.ErrPaymentNotFound) {
+		return fmt.Errorf("reload payment before invoice generation: %w", err)
+	}
+	if latest != nil && latest.InvoiceLink != nil && *latest.InvoiceLink != "" {
 		payment.InvoiceLink = latest.InvoiceLink
 		return nil
 	}

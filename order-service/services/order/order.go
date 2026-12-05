@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"order-service/clients"
 	clientItem "order-service/clients/item"
@@ -25,6 +26,20 @@ import (
 type OrderService struct {
 	repository repositories.IRepositoryRegistry
 	client     clients.IClientRegistry
+	txRunner   func(func(*gorm.DB) error) error
+}
+
+func (o *OrderService) runInTx(fn func(*gorm.DB) error) error {
+	if o.txRunner != nil {
+		return o.txRunner(fn)
+	}
+	return o.repository.GetTx().Transaction(fn)
+}
+
+func isPermanentStockReconciliationError(err error) bool {
+	return errors.Is(err, errOrder.ErrItemOutOfStock) ||
+		errors.Is(err, errOrder.ErrItemNotAvailable) ||
+		errors.Is(err, errOrder.ErrItemNotFound)
 }
 
 type IOrderService interface {
@@ -469,7 +484,7 @@ func (o *OrderService) HandlePayment(ctx context.Context, request *dto.PaymentDa
 		return nil
 	}
 
-	return o.repository.GetTx().Transaction(func(tx *gorm.DB) error {
+	return o.runInTx(func(tx *gorm.DB) error {
 		order, txErr := o.repository.GetOrder().FindByUUIDForUpdate(ctx, tx, request.OrderID.String())
 		if txErr != nil {
 			return txErr
@@ -502,6 +517,11 @@ func (o *OrderService) HandlePayment(ctx context.Context, request *dto.PaymentDa
 			if status == constants.PaymentSuccess && order.StockRestored {
 				adjusted, adjErr := adjustStockLocked("deduct", fmt.Sprintf("order:%s:settlement:deduct", request.OrderID))
 				if adjErr != nil {
+					if isPermanentStockReconciliationError(adjErr) {
+						logrus.Errorf("late settlement stock re-deduction conflict for paid order %s (manual reconciliation/refund required): %v",
+							request.OrderID, adjErr)
+						return nil
+					}
 					return adjErr
 				}
 				if adjusted {
@@ -518,6 +538,11 @@ func (o *OrderService) HandlePayment(ctx context.Context, request *dto.PaymentDa
 			if status == constants.Expired && !order.StockRestored {
 				adjusted, adjErr := adjustStockLocked("restore", fmt.Sprintf("order:%s:expire:restore", request.OrderID))
 				if adjErr != nil {
+					if isPermanentStockReconciliationError(adjErr) {
+						logrus.Errorf("expired order %s stock restore failed permanently (manual reconciliation required): %v",
+							request.OrderID, adjErr)
+						return nil
+					}
 					return adjErr
 				}
 				if adjusted {
@@ -535,19 +560,25 @@ func (o *OrderService) HandlePayment(ctx context.Context, request *dto.PaymentDa
 		if status == constants.Expired && !order.StockRestored {
 			adjusted, adjErr := adjustStockLocked("restore", fmt.Sprintf("order:%s:expire:restore", request.OrderID))
 			if adjErr != nil {
-				return adjErr
-			}
-			if adjusted {
+				if !isPermanentStockReconciliationError(adjErr) {
+					return adjErr
+				}
+				logrus.Errorf("order %s expire stock restore failed permanently; persisting expired status with stock_restored=false (manual reconciliation required): %v",
+					request.OrderID, adjErr)
+			} else if adjusted {
 				stockRestored = true
 			}
 		} else if status == constants.PaymentSuccess && order.StockRestored {
 			adjusted, adjErr := adjustStockLocked("deduct", fmt.Sprintf("order:%s:settlement:deduct", request.OrderID))
 			if adjErr != nil {
-				logrus.Errorf("late settlement stock re-deduction failed for order %s (manual reconciliation required): %v",
+				if !isPermanentStockReconciliationError(adjErr) {
+					logrus.Errorf("late settlement stock re-deduction transiently failed for order %s, retrying: %v",
+						request.OrderID, adjErr)
+					return adjErr
+				}
+				logrus.Errorf("late settlement stock re-deduction conflict for order %s; persisting paid status with stock_restored=true (manual reconciliation/refund required): %v",
 					request.OrderID, adjErr)
-				return adjErr
-			}
-			if adjusted {
+			} else if adjusted {
 				stockRestored = false
 			}
 		}
