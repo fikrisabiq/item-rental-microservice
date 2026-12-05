@@ -1,6 +1,8 @@
 .idea
 bin
 tmp
+*.log
+item-service
 
 .env
 config.json

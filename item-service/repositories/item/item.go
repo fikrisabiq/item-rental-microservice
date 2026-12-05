@@ -41,10 +41,13 @@ type IItemRepository interface {
 
 var allowedItemSortColumns = map[string]string{
 	"created_at":    "created_at",
+	"createdat":     "created_at",
 	"updated_at":    "updated_at",
+	"updatedat":     "updated_at",
 	"name":          "name",
 	"code":          "code",
 	"price_per_day": "price_per_day",
+	"priceperday":   "price_per_day",
 	"stock":         "stock",
 	"status":        "status",
 }

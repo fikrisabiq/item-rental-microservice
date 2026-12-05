@@ -11,3 +11,4 @@ bin/
 README.md
 Jenkinsfile
 docker-compose.yaml
+docker-compose.local.yaml

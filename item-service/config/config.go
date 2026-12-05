@@ -1,11 +1,12 @@
 package config
 
 import (
+	"fmt"
 	"item-service/common/util"
 	"os"
+	"strings"
 
 	"github.com/sirupsen/logrus"
-	_ "github.com/spf13/viper/remote"
 )
 
 var Config AppConfig
@@ -55,6 +56,16 @@ type CloudflareR2 struct {
 	PublicURL       string `json:"publicURL"`
 }
 
+func (c AppConfig) Validate() error {
+	if c.Port <= 0 || c.Port > 65535 {
+		return fmt.Errorf("invalid config: port must be between 1 and 65535, got %d", c.Port)
+	}
+	if strings.TrimSpace(c.SignatureKey) == "" {
+		return fmt.Errorf("invalid config: signatureKey is required")
+	}
+	return nil
+}
+
 func Init() {
 	err := util.BindFromJSON(&Config, "config.json", ".")
 	if err != nil {
@@ -66,6 +77,9 @@ func Init() {
 	}
 
 	applyEnvOverrides()
+	if err := Config.Validate(); err != nil {
+		panic(err)
+	}
 }
 
 func applyEnvOverrides() {

@@ -1,10 +1,12 @@
 package config
 
 import (
-	"github.com/sirupsen/logrus"
-	_ "github.com/spf13/viper/remote"
+	"fmt"
 	"os"
 	"payment-service/common/util"
+	"strings"
+
+	"github.com/sirupsen/logrus"
 )
 
 var Config AppConfig
@@ -58,7 +60,7 @@ type CloudflareR2 struct {
 
 type Kafka struct {
 	Brokers     []string `json:"brokers"`
-	TimeoutInMS int      `json:"timeoutInMS"`
+	TimeoutInMS int      `json:"timeoutInMs"`
 	MaxRetry    int      `json:"maxRetry"`
 	Topic       string   `json:"topic"`
 }
@@ -66,6 +68,16 @@ type Kafka struct {
 type Midtrans struct {
 	ServerKey    string `json:"serverKey"`
 	IsProduction bool   `json:"isProduction"`
+}
+
+func (c AppConfig) Validate() error {
+	if c.Port <= 0 || c.Port > 65535 {
+		return fmt.Errorf("invalid config: port must be between 1 and 65535, got %d", c.Port)
+	}
+	if strings.TrimSpace(c.SignatureKey) == "" {
+		return fmt.Errorf("invalid config: signatureKey is required")
+	}
+	return nil
 }
 
 func Init() {
@@ -79,6 +91,9 @@ func Init() {
 	}
 
 	applyEnvOverrides()
+	if err := Config.Validate(); err != nil {
+		panic(err)
+	}
 }
 
 func applyEnvOverrides() {

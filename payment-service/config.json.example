@@ -39,7 +39,7 @@
   },
   "kafka": {
     "brokers": ["localhost:9092"],
-    "timeoutInMS": 5000,
+    "timeoutInMs": 5000,
     "maxRetry": 3,
     "topic": "payment-service-callback"
   },

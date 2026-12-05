@@ -20,11 +20,15 @@ import (
 
 var allowedPaymentSortColumns = map[string]string{
 	"created_at": "created_at",
+	"createdat":  "created_at",
 	"updated_at": "updated_at",
+	"updatedat":  "updated_at",
 	"amount":     "amount",
 	"status":     "status",
 	"paid_at":    "paid_at",
+	"paidat":     "paid_at",
 	"expired_at": "expired_at",
+	"expiredat":  "expired_at",
 }
 
 func buildPaymentSort(sortColumn, sortOrder *string) string {

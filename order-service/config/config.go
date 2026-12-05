@@ -1,11 +1,12 @@
 package config
 
 import (
+	"fmt"
 	"order-service/common/util"
 	"os"
+	"strings"
 
 	"github.com/sirupsen/logrus"
-	_ "github.com/spf13/viper/remote"
 )
 
 var Config AppConfig
@@ -61,13 +62,23 @@ type Payment struct {
 
 type Kafka struct {
 	Brokers               []string `json:"brokers"`
-	TimeoutInMS           int      `json:"timeoutInMS"`
+	TimeoutInMS           int      `json:"timeoutInMs"`
 	MaxRetry              int      `json:"maxRetry"`
 	Topics                []string `json:"topics"`
 	GroupID               string   `json:"groupID"`
 	MaxWaitTimeInMs       int      `json:"maxWaitTimeInMs"`
 	MaxProcessingTimeInMs int      `json:"maxProcessingTimeInMs"`
 	BackOffTimeInMs       int      `json:"backOffTimeInMs"`
+}
+
+func (c AppConfig) Validate() error {
+	if c.Port <= 0 || c.Port > 65535 {
+		return fmt.Errorf("invalid config: port must be between 1 and 65535, got %d", c.Port)
+	}
+	if strings.TrimSpace(c.SignatureKey) == "" {
+		return fmt.Errorf("invalid config: signatureKey is required")
+	}
+	return nil
 }
 
 func Init() {
@@ -78,5 +89,8 @@ func Init() {
 		if err != nil {
 			panic(err)
 		}
+	}
+	if err := Config.Validate(); err != nil {
+		panic(err)
 	}
 }

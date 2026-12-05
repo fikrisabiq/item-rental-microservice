@@ -12,7 +12,7 @@ var (
 	ErrInvalidFileType     = errors.New("invalid file type, only jpeg, png, and webp are allowed")
 	ErrSizeTooBig          = errors.New("size too big")
 	ErrForbidden           = errors.New("forbidden")
-	ErrInvalidUUID         = errors.New("invalid uuid format")
+	ErrInvalidUUID         = errors.New("invalid uuid")
 )
 
 var GeneralErrors = []error{

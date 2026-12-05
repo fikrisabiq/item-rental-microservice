@@ -150,9 +150,12 @@ func buildRateLimiter(maxReq float64, windowSeconds int) *limiter.Limiter {
 	lmt := tollbooth.NewLimiter(rps, &limiter.ExpirableOptions{
 		DefaultExpirationTTL: time.Duration(windowSeconds) * time.Second,
 	})
-	burst := int(math.Ceil(rps))
-	if burst < 1 {
-		burst = 1
+	burst := int(math.Ceil(rps)) * 2
+	if burst < 20 {
+		burst = 20
+	}
+	if maxInt := int(math.Ceil(maxReq)); maxInt > 0 && burst > maxInt {
+		burst = maxInt
 	}
 	lmt.SetBurst(burst)
 	return lmt

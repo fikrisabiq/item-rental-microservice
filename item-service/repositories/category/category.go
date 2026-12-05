@@ -34,7 +34,9 @@ type ICategoryRepository interface {
 
 var allowedCategorySortColumns = map[string]string{
 	"created_at": "created_at",
+	"createdat":  "created_at",
 	"updated_at": "updated_at",
+	"updatedat":  "updated_at",
 	"name":       "name",
 	"code":       "code",
 }
