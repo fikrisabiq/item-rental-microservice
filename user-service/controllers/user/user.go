@@ -3,6 +3,7 @@ package controllers
 import (
 	"errors"
 	"net/http"
+	"reflect"
 	"strings"
 	errWrap "user-service/common/error"
 	"user-service/common/response"
@@ -14,7 +15,19 @@ import (
 	"github.com/go-playground/validator/v10"
 )
 
-var validate = validator.New()
+var validate = newValidator()
+
+func newValidator() *validator.Validate {
+	v := validator.New()
+	v.RegisterTagNameFunc(func(fld reflect.StructField) string {
+		name := strings.SplitN(fld.Tag.Get("json"), ",", 2)[0]
+		if name == "" || name == "-" {
+			return fld.Name
+		}
+		return name
+	})
+	return v
+}
 
 type UserController struct {
 	service services.IServiceRegistry

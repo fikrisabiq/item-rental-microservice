@@ -44,7 +44,14 @@ var command = &cobra.Command{
 			panic(err)
 		}
 
-		loc, err := time.LoadLocation("Asia/Jakarta")
+		tz := strings.TrimSpace(os.Getenv("TZ"))
+		if tz == "" {
+			tz = strings.TrimSpace(os.Getenv("TIMEZONE"))
+		}
+		if tz == "" {
+			tz = "Asia/Jakarta"
+		}
+		loc, err := time.LoadLocation(tz)
 		if err != nil {
 			panic(err)
 		}
@@ -86,10 +93,12 @@ var command = &cobra.Command{
 		signals := make(chan os.Signal, 1)
 		signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 
+		var fatalServeErr error
 		select {
 		case sig := <-signals:
 			logrus.Infof("received signal %s, shutting down order-service", sig)
 		case serveErr := <-httpErrCh:
+			fatalServeErr = serveErr
 			logrus.Errorf("http server error: %v", serveErr)
 		}
 
@@ -109,6 +118,10 @@ var command = &cobra.Command{
 		case <-kafkaDone:
 		case <-time.After(10 * time.Second):
 			logrus.Warn("timed out waiting for kafka consumer to stop")
+		}
+
+		if fatalServeErr != nil {
+			os.Exit(1)
 		}
 	},
 }
@@ -139,12 +152,13 @@ func buildRateLimiter(maxReq float64, windowSeconds int) *limiter.Limiter {
 }
 
 func buildHttpServer(controller controllers.IControllerRegistry, client clients.IClientRegistry) *http.Server {
-	router := gin.Default()
+	router := gin.New()
+	router.Use(gin.Logger())
 	router.Use(middlewares.HandlePanic())
-	router.Use(corsMiddleware(config.Config.AllowedOrigins))
-
 	lmt := buildRateLimiter(config.Config.RateLimiterMaxRequest, config.Config.RateLimiterTimeSecond)
 	router.Use(middlewares.RateLimiter(lmt))
+	router.Use(corsMiddleware(config.Config.AllowedOrigins))
+	router.Use(middlewares.MaxBodySize(1 << 20))
 
 	router.NoRoute(func(c *gin.Context) {
 		c.JSON(http.StatusNotFound, response.Response{
@@ -167,6 +181,9 @@ func buildHttpServer(controller controllers.IControllerRegistry, client clients.
 		Addr:              fmt.Sprintf(":%d", config.Config.Port),
 		Handler:           router,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 }
 

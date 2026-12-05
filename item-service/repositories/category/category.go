@@ -78,8 +78,9 @@ func (c *CategoryRepository) FindAllWithPagination(
 
 	query := c.db.WithContext(ctx).Model(&models.Category{})
 	if param.Search != nil && strings.TrimSpace(*param.Search) != "" {
-		searchPattern := "%" + strings.ToLower(strings.TrimSpace(*param.Search)) + "%"
-		query = query.Where("LOWER(name) LIKE ? OR LOWER(code) LIKE ?", searchPattern, searchPattern)
+		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(strings.TrimSpace(*param.Search)))
+		searchPattern := "%" + escaped + "%"
+		query = query.Where(`LOWER(name) LIKE ? ESCAPE '\' OR LOWER(code) LIKE ? ESCAPE '\'`, searchPattern, searchPattern)
 	}
 
 	if err := query.Count(&total).Error; err != nil {

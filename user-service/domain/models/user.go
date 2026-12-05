@@ -17,5 +17,5 @@ type User struct {
 	RoleID      uint      `gorm:"type:bigint;not null;index"`
 	CreatedAt   *time.Time
 	UpdatedAt   *time.Time
-	Role        Role `gorm:"foreignKey:RoleID;references:ID;constraint:onUpdate:CASCADE,onDelete:CASCADE"`
+	Role        Role `gorm:"foreignKey:RoleID;references:ID;constraint:onUpdate:CASCADE,onDelete:RESTRICT"`
 }

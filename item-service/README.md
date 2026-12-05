@@ -26,6 +26,7 @@ item-service
 
 - **`categories`**: `id`, `uuid`, `code`, `name`, `description`, `created_at`, `updated_at`, `deleted_at`
 - **`items`**: `id`, `uuid`, `category_id` (FK -> `categories.id`), `code`, `name`, `description`, `price_per_day`, `stock`, `status`, `images`, `created_at`, `updated_at`, `deleted_at`
+- **`stock_adjustment_logs`**: `id`, `idempotency_key`, `action`, `payload_hash`, `created_at`
 
 ## Integrasi Layanan
 
@@ -46,8 +47,8 @@ item-service
 ### Item (`/api/v1/item`)
 - `GET /api/v1/item` — Daftar semua barang, mendukung filter `?categoryUUID=` *(API Key)*
 - `GET /api/v1/item/:uuid` — Detail barang berdasarkan UUID *(API Key)*
-- `PATCH /api/v1/item/status` — Perbarui status barang (`Available`, `Rented`, `Maintenance`) *(API Key)*
-- `PATCH /api/v1/item/stock` — Penyesuaian stok barang secara atomik (`action`: `deduct` / `restore`) dengan sinkronisasi status otomatis *(API Key)*
+- `PATCH /api/v1/item/status` — Perbarui status barang (`Available`, `Rented`, `Maintenance`) *(Internal HMAC: `internalSignatureKey` + `internalAllowedServices`)*
+- `PATCH /api/v1/item/stock` — Penyesuaian stok barang secara atomik (`action`: `deduct` / `restore`) dengan sinkronisasi status otomatis *(Internal HMAC: `internalSignatureKey` + `internalAllowedServices`)*
 - `GET /api/v1/item/pagination` — Daftar barang dengan pagination, filter kategori, & search *(Admin, Customer)*
 - `POST /api/v1/item` — Tambah barang baru beserta upload gambar ke Cloudflare R2 *(Admin, multipart/form-data)*
 - `PUT /api/v1/item/:uuid` — Perbarui barang & gambar opsional *(Admin, multipart/form-data)*
@@ -64,7 +65,7 @@ cd item-service
 # Unduh seluruh dependensi Go
 go mod tidy
 
-# Salin file konfigurasi lalu sesuaikan database, signatureKey, allowedOrigins, internalService.user, dan Cloudflare R2
+# Salin file konfigurasi lalu sesuaikan database, signatureKey, internalSignatureKey, internalAllowedServices, allowedOrigins, internalService.user, dan Cloudflare R2
 cp config.json.example config.json
 
 # Opsional: salin .env.example dari root jika menggunakan Consul atau override environment variable Cloudflare R2

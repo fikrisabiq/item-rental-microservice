@@ -92,8 +92,9 @@ func (i *ItemRepository) FindAllWithPagination(
 		query = query.Where("category_id = ?", *categoryID)
 	}
 	if param.Search != nil && strings.TrimSpace(*param.Search) != "" {
-		searchPattern := "%" + strings.ToLower(strings.TrimSpace(*param.Search)) + "%"
-		query = query.Where("LOWER(name) LIKE ? OR LOWER(code) LIKE ?", searchPattern, searchPattern)
+		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(strings.TrimSpace(*param.Search)))
+		searchPattern := "%" + escaped + "%"
+		query = query.Where(`LOWER(name) LIKE ? ESCAPE '\' OR LOWER(code) LIKE ? ESCAPE '\'`, searchPattern, searchPattern)
 	}
 
 	if err := query.Count(&total).Error; err != nil {
@@ -255,7 +256,10 @@ func (i *ItemRepository) Update(
 		if explicitStatus != nil {
 			effectiveStatus = *explicitStatus
 		}
-		if effectiveStatus == constants.Available && effectiveStock == 0 && stock != nil {
+		if effectiveStatus == constants.Available && effectiveStock == 0 {
+			if explicitStatus != nil {
+				return errWrap.WrapError(errItem.ErrItemInsufficientStock)
+			}
 			effectiveStatus = constants.Rented
 		} else if explicitStatus == nil && effectiveStatus == constants.Rented && effectiveStock > 0 {
 			effectiveStatus = constants.Available

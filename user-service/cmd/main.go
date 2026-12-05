@@ -41,7 +41,14 @@ var command = &cobra.Command{
 			panic(err)
 		}
 
-		loc, err := time.LoadLocation("Asia/Jakarta")
+		tz := strings.TrimSpace(os.Getenv("TZ"))
+		if tz == "" {
+			tz = strings.TrimSpace(os.Getenv("TIMEZONE"))
+		}
+		if tz == "" {
+			tz = "Asia/Jakarta"
+		}
+		loc, err := time.LoadLocation(tz)
 		if err != nil {
 			panic(err)
 		}
@@ -57,12 +64,13 @@ var command = &cobra.Command{
 		service := services.NewServiceRegistry(repository)
 		controller := controllers.NewControllerRegistry(service)
 
-		router := gin.Default()
+		router := gin.New()
+		router.Use(gin.Logger())
 		router.Use(middlewares.HandlePanic())
-		router.Use(corsMiddleware(config.Config.AllowedOrigins))
-
 		lmt := buildRateLimiter(config.Config.RateLimiterMaxRequest, config.Config.RateLimiterTimeSecond)
 		router.Use(middlewares.RateLimiter(lmt))
+		router.Use(corsMiddleware(config.Config.AllowedOrigins))
+		router.Use(middlewares.MaxBodySize(1 << 20))
 
 		router.NoRoute(func(ctx *gin.Context) {
 			ctx.JSON(http.StatusNotFound, response.Response{
@@ -85,6 +93,9 @@ var command = &cobra.Command{
 			Addr:              fmt.Sprintf(":%d", config.Config.Port),
 			Handler:           router,
 			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       30 * time.Second,
+			WriteTimeout:      60 * time.Second,
+			IdleTimeout:       120 * time.Second,
 		}
 
 		serverErr := make(chan error, 1)

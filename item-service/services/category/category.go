@@ -84,11 +84,12 @@ func (c *CategoryService) GetAllWithoutPagination(ctx context.Context) ([]dto.Ca
 }
 
 func (c *CategoryService) GetByUUID(ctx context.Context, categoryUUID string) (*dto.CategoryResponse, error) {
-	if _, err := uuid.Parse(categoryUUID); err != nil {
+	parsed, err := uuid.Parse(strings.TrimSpace(categoryUUID))
+	if err != nil {
 		return nil, errConstant.ErrInvalidUUID
 	}
 
-	category, err := c.repository.GetCategory().FindByUUID(ctx, categoryUUID)
+	category, err := c.repository.GetCategory().FindByUUID(ctx, parsed.String())
 	if err != nil {
 		return nil, err
 	}
@@ -144,11 +145,13 @@ func (c *CategoryService) Update(
 	categoryUUID string,
 	request *dto.UpdateCategoryRequest,
 ) (*dto.CategoryResponse, error) {
-	if _, err := uuid.Parse(categoryUUID); err != nil {
+	parsed, err := uuid.Parse(strings.TrimSpace(categoryUUID))
+	if err != nil {
 		return nil, errConstant.ErrInvalidUUID
 	}
+	canonicalUUID := parsed.String()
 
-	category, err := c.repository.GetCategory().FindByUUID(ctx, categoryUUID)
+	category, err := c.repository.GetCategory().FindByUUID(ctx, canonicalUUID)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +170,7 @@ func (c *CategoryService) Update(
 		}
 	}
 
-	updated, err := c.repository.GetCategory().Update(ctx, categoryUUID, &models.Category{
+	updated, err := c.repository.GetCategory().Update(ctx, canonicalUUID, &models.Category{
 		Code:        code,
 		Name:        name,
 		Description: description,

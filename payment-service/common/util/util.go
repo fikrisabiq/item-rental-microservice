@@ -2,6 +2,7 @@ package util
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -139,7 +140,7 @@ func add1(a int) int {
 	return a + 1
 }
 
-func GeneratePDFFromHTML(htmlTemplate string, data any) ([]byte, error) {
+func GeneratePDFFromHTML(ctx context.Context, htmlTemplate string, data any) ([]byte, error) {
 	funcMap := template.FuncMap{
 		"add1": add1,
 	}
@@ -171,7 +172,7 @@ func GeneratePDFFromHTML(htmlTemplate string, data any) ([]byte, error) {
 	page.EnableLocalFileAccess.Set(false)
 	pdfGenerator.AddPage(page)
 
-	err = pdfGenerator.Create()
+	err = pdfGenerator.CreateContext(ctx)
 	if err != nil {
 		logrus.Errorf("failed to create pdf: %v", err)
 		return nil, err

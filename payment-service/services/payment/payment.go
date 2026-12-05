@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -409,8 +410,25 @@ func (p *PaymentService) convertToIndonesianMonth(englishMonth string) string {
 	return indonesianMonth
 }
 
-func (p *PaymentService) generatePDF(req *dto.InvoiceRequest) ([]byte, error) {
-	htmlTemplatePath := "template/invoice.html"
+func resolveInvoiceTemplatePath() string {
+	if envPath := strings.TrimSpace(os.Getenv("INVOICE_TEMPLATE_PATH")); envPath != "" {
+		return envPath
+	}
+	const defaultRelPath = "template/invoice.html"
+	if _, err := os.Stat(defaultRelPath); err == nil {
+		return defaultRelPath
+	}
+	if exePath, err := os.Executable(); err == nil {
+		candidate := filepath.Join(filepath.Dir(exePath), defaultRelPath)
+		if _, statErr := os.Stat(candidate); statErr == nil {
+			return candidate
+		}
+	}
+	return defaultRelPath
+}
+
+func (p *PaymentService) generatePDF(ctx context.Context, req *dto.InvoiceRequest) ([]byte, error) {
+	htmlTemplatePath := resolveInvoiceTemplatePath()
 	htmlTemplate, err := os.ReadFile(htmlTemplatePath)
 	if err != nil {
 		return nil, err
@@ -426,7 +444,10 @@ func (p *PaymentService) generatePDF(req *dto.InvoiceRequest) ([]byte, error) {
 		return nil, err
 	}
 
-	pdf, err := util.GeneratePDFFromHTML(string(htmlTemplate), data)
+	pdfCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	pdf, err := util.GeneratePDFFromHTML(pdfCtx, string(htmlTemplate), data)
 	if err != nil {
 		return nil, err
 	}
@@ -517,6 +538,15 @@ func parseSettlementTime(raw string) time.Time {
 	return time.Now()
 }
 
+func isIgnoredMidtransStatus(txStatus string) bool {
+	switch strings.ToLower(strings.TrimSpace(txStatus)) {
+	case "refund", "partial_refund", "chargeback", "partial_chargeback", "authorize":
+		return true
+	default:
+		return false
+	}
+}
+
 func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 	if err := p.verifyMidtransSignature(req); err != nil {
 		return err
@@ -527,6 +557,12 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 		return errConstant.ErrInvalidUUID
 	}
 	orderIDStr := orderUUID.String()
+
+	if isIgnoredMidtransStatus(string(req.TransactionStatus)) {
+		logrus.Warnf("acknowledging non-lifecycle Midtrans webhook status %q for order %s without state change",
+			req.TransactionStatus, orderIDStr)
+		return nil
+	}
 
 	if _, _, ok := normalizeTransactionStatus(string(req.TransactionStatus), req.FraudStatus); !ok {
 		return errPayment.ErrInvalidPaymentStatus
@@ -550,6 +586,12 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 	}
 	if strings.TrimSpace(txStatus.OrderID) != orderIDStr {
 		return errPayment.ErrInvalidSignature
+	}
+
+	if isIgnoredMidtransStatus(txStatus.TransactionStatus) {
+		logrus.Warnf("acknowledging authoritative non-lifecycle Midtrans status %q for order %s without state change",
+			txStatus.TransactionStatus, orderIDStr)
+		return nil
 	}
 
 	status, normalizedStatusStr, ok := normalizeTransactionStatus(txStatus.TransactionStatus, txStatus.FraudStatus)
@@ -579,8 +621,10 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 	var effectiveAcquirer *string
 	if acq := strings.TrimSpace(txStatus.Acquirer); acq != "" {
 		effectiveAcquirer = &acq
-	} else {
-		effectiveAcquirer = req.Acquirer
+	} else if req.Acquirer != nil {
+		if acq := strings.TrimSpace(*req.Acquirer); acq != "" {
+			effectiveAcquirer = &acq
+		}
 	}
 
 	var (
@@ -664,6 +708,21 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 			vaNumber = &va
 			b := "permata"
 			bank = &b
+		} else if billKey := strings.TrimSpace(txStatus.BillKey); billKey != "" {
+			va := billKey
+			if billerCode := strings.TrimSpace(txStatus.BillerCode); billerCode != "" {
+				va = billerCode + "-" + billKey
+			}
+			vaNumber = &va
+			b := "mandiri"
+			bank = &b
+		} else if payCode := strings.TrimSpace(txStatus.PaymentCode); payCode != "" {
+			va := payCode
+			vaNumber = &va
+			if store := strings.TrimSpace(txStatus.Store); store != "" {
+				b := store
+				bank = &b
+			}
 		} else if len(req.VANumbers) > 0 {
 			if req.VANumbers[0].VaNumber != "" {
 				va := req.VANumbers[0].VaNumber
@@ -671,6 +730,12 @@ func (p *PaymentService) Webhook(ctx context.Context, req *dto.Webhook) error {
 			}
 			if req.VANumbers[0].Bank != "" {
 				b := req.VANumbers[0].Bank
+				bank = &b
+			}
+		}
+		if bank == nil {
+			if cardBank := strings.TrimSpace(txStatus.Bank); cardBank != "" {
+				b := cardBank
 				bank = &b
 			}
 		}
@@ -814,7 +879,7 @@ func (p *PaymentService) generateAndStoreInvoice(
 		},
 	}
 
-	pdf, err := p.generatePDF(invoiceRequest)
+	pdf, err := p.generatePDF(ctx, invoiceRequest)
 	if err != nil {
 		return fmt.Errorf("generate invoice PDF: %w", err)
 	}

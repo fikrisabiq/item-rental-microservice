@@ -14,6 +14,18 @@ import (
 )
 
 func RunUserSeeder(db *gorm.DB) {
+	var existingCount int64
+	if err := db.Model(&models.User{}).
+		Where("LOWER(username) = ? OR LOWER(email) = ?", "admin", "admin@gmail.com").
+		Count(&existingCount).Error; err != nil {
+		logrus.Errorf("failed to check existing admin user: %v", err)
+		panic(err)
+	}
+	if existingCount > 0 {
+		logrus.Infof("admin user already exists; skipping admin user seeder")
+		return
+	}
+
 	adminPassword := strings.TrimSpace(os.Getenv("SEED_ADMIN_PASSWORD"))
 	if adminPassword == "" {
 		adminPassword = strings.TrimSpace(config.Config.SeedAdminPassword)
@@ -47,8 +59,7 @@ func RunUserSeeder(db *gorm.DB) {
 		RoleID:      adminRole.ID,
 	}
 
-	err = db.FirstOrCreate(&user, models.User{Username: user.Username}).Error
-	if err != nil {
+	if err := db.Create(&user).Error; err != nil {
 		logrus.Errorf("failed to seed user: %v", err)
 		panic(err)
 	}

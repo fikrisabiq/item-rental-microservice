@@ -16,12 +16,17 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+var dummyPasswordHash = func() []byte {
+	hash, _ := bcrypt.GenerateFromPassword([]byte("dummy-timing-equalization-password"), bcrypt.DefaultCost)
+	return hash
+}()
+
 type UserService struct {
 	repository repositories.IRepositoryRegistry
 }
 
 type Claims struct {
-	User *dto.UserResponse
+	User *dto.UserResponse `json:"user"`
 	jwt.RegisteredClaims
 }
 
@@ -42,10 +47,11 @@ func (u *UserService) Login(ctx context.Context, req *dto.LoginRequest) (*dto.Lo
 		return nil, errConstant.ErrInternalServerError
 	}
 
-	username := strings.TrimSpace(req.Username)
+	username := strings.ToLower(strings.TrimSpace(req.Username))
 	user, err := u.repository.GetUser().FindByUsername(ctx, username)
 	if err != nil {
 		if errors.Is(err, errConstant.ErrUserNotFound) {
+			_ = bcrypt.CompareHashAndPassword(dummyPasswordHash, []byte(req.Password))
 			return nil, errConstant.ErrInvalidCredentials
 		}
 		return nil, err
@@ -123,8 +129,8 @@ func (u *UserService) Register(ctx context.Context, req *dto.RegisterRequest) (*
 	}
 
 	name := strings.TrimSpace(req.Name)
-	username := strings.TrimSpace(req.Username)
-	email := strings.TrimSpace(req.Email)
+	username := strings.ToLower(strings.TrimSpace(req.Username))
+	email := strings.ToLower(strings.TrimSpace(req.Email))
 	phoneNumber := strings.TrimSpace(req.PhoneNumber)
 
 	usernameExist, err := u.isUsernameExist(ctx, username)
@@ -226,11 +232,11 @@ func (u *UserService) Update(ctx context.Context, req *dto.UpdateRequest, userUU
 	}
 
 	name := strings.TrimSpace(req.Name)
-	username := strings.TrimSpace(req.Username)
-	email := strings.TrimSpace(req.Email)
+	username := strings.ToLower(strings.TrimSpace(req.Username))
+	email := strings.ToLower(strings.TrimSpace(req.Email))
 	phoneNumber := strings.TrimSpace(req.PhoneNumber)
 
-	if user.Username != username {
+	if !strings.EqualFold(user.Username, username) {
 		usernameExist, checkErr := u.isUsernameExist(ctx, username)
 		if checkErr != nil {
 			return nil, checkErr
@@ -240,7 +246,7 @@ func (u *UserService) Update(ctx context.Context, req *dto.UpdateRequest, userUU
 		}
 	}
 
-	if user.Email != email {
+	if !strings.EqualFold(user.Email, email) {
 		emailExist, checkErr := u.isEmailExist(ctx, email)
 		if checkErr != nil {
 			return nil, checkErr

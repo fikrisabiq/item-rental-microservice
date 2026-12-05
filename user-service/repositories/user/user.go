@@ -102,7 +102,7 @@ func (r *UserRepository) FindByUsername(ctx context.Context, username string) (*
 
 	err := r.db.WithContext(ctx).
 		Preload("Role").
-		Where("username = ?", username).
+		Where("LOWER(username) = LOWER(?)", username).
 		First(&user).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -119,7 +119,7 @@ func (r *UserRepository) FindByEmail(ctx context.Context, email string) (*models
 
 	err := r.db.WithContext(ctx).
 		Preload("Role").
-		Where("email = ?", email).
+		Where("LOWER(email) = LOWER(?)", email).
 		First(&user).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {

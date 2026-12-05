@@ -11,4 +11,5 @@ type OrderHistory struct {
 	Status    constants.OrderStatusString `gorm:"type:varchar(30);not null"`
 	CreatedAt *time.Time
 	UpdatedAt *time.Time
+	Order     Order `gorm:"foreignKey:OrderID;references:ID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE;"`
 }

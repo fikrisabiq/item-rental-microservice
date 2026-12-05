@@ -165,6 +165,7 @@ func (o *OrderRepository) FindByUserID(ctx context.Context, userID string) ([]mo
 		WithContext(ctx).
 		Where("user_id = ?", userID).
 		Order("created_at desc").
+		Limit(200).
 		Find(&orders).
 		Error
 	if err != nil {

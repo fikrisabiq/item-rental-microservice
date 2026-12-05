@@ -130,17 +130,18 @@ func (o *OrderService) GetAllWithPagination(ctx context.Context, param *dto.Orde
 }
 
 func (o *OrderService) GetByUUID(ctx context.Context, orderUUID string) (*dto.OrderResponse, error) {
-	trimmedUUID := strings.TrimSpace(orderUUID)
-	if _, err := uuid.Parse(trimmedUUID); err != nil {
+	parsedUUID, err := uuid.Parse(strings.TrimSpace(orderUUID))
+	if err != nil {
 		return nil, errOrder.ErrInvalidUUID
 	}
+	canonicalUUID := parsedUUID.String()
 
 	currentUser, err := authenticatedUser(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	order, err := o.repository.GetOrder().FindByUUID(ctx, trimmedUUID)
+	order, err := o.repository.GetOrder().FindByUUID(ctx, canonicalUUID)
 	if err != nil {
 		return nil, err
 	}
@@ -153,9 +154,11 @@ func (o *OrderService) GetByUUID(ctx context.Context, orderUUID string) (*dto.Or
 	if order.UserID != currentUser.UUID {
 		user, err := o.client.GetUser().GetUserByUUID(ctx, order.UserID)
 		if err != nil {
-			return nil, err
+			logrus.Warnf("failed to fetch user %s for order %s: %v", order.UserID, order.UUID, err)
+			userName = ""
+		} else {
+			userName = user.Name
 		}
-		userName = user.Name
 	}
 
 	response := dto.OrderResponse{
@@ -253,7 +256,7 @@ func (o *OrderService) Create(ctx context.Context, request *dto.OrderRequest) (*
 			return nil, err
 		}
 
-		if itemData.Status != constants.ItemAvailableStatus.String() {
+		if !strings.EqualFold(strings.TrimSpace(itemData.Status), constants.ItemAvailableStatus.String()) {
 			return nil, errOrder.ErrItemNotAvailable
 		}
 
@@ -290,11 +293,15 @@ func (o *OrderService) Create(ctx context.Context, request *dto.OrderRequest) (*
 	}
 
 	orderUUID := uuid.New()
+	deductKey := fmt.Sprintf("order:%s:create:deduct", orderUUID)
 	if err = o.client.GetItem().AdjustStock(ctx, &dto.AdjustItemStockRequest{
-		IdempotencyKey: fmt.Sprintf("order:%s:create:deduct", orderUUID),
+		IdempotencyKey: deductKey,
 		Action:         "deduct",
 		Items:          stockAdjustments,
 	}); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			logrus.Errorf("ambiguous stock deduction failure for key %s (manual reconciliation check required): %v", deductKey, err)
+		}
 		return nil, err
 	}
 
@@ -341,7 +348,7 @@ func (o *OrderService) Create(ctx context.Context, request *dto.OrderRequest) (*
 	}
 
 	expiredAt := time.Now().Add(1 * time.Hour)
-	description := fmt.Sprintf("Pembayaran Sewa %s", strings.Join(itemNames, ", "))
+	description := truncateRunes(fmt.Sprintf("Pembayaran Sewa %s", strings.Join(itemNames, ", ")), 255)
 	paymentResponse, err = o.client.GetPayment().CreatePaymentLink(ctx, &dto.PaymentRequest{
 		OrderID:     order.UUID,
 		ExpiredAt:   expiredAt,
@@ -492,11 +499,16 @@ func (o *OrderService) mapPaymentStatusToOrder(request *dto.PaymentData) (consta
 	normalizedStatus := constants.PaymentStatusString(strings.ToLower(strings.TrimSpace(string(request.Status))))
 	switch normalizedStatus {
 	case constants.SettlementPaymentStatus, "capture":
+		paidAt := request.PaidAt
+		if paidAt == nil {
+			now := time.Now().UTC()
+			paidAt = &now
+		}
 		status = constants.PaymentSuccess
 		order = &models.Order{
 			IsPaid:    true,
 			PaymentID: request.PaymentID,
-			PaidAt:    request.PaidAt,
+			PaidAt:    paidAt,
 			Status:    status,
 		}
 	case constants.ExpirePaymentStatus, "cancel", "deny", "failure":
@@ -515,6 +527,17 @@ func (o *OrderService) mapPaymentStatusToOrder(request *dto.PaymentData) (consta
 		}
 	}
 	return status, order
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	if maxRunes <= 3 {
+		return string(runes[:maxRunes])
+	}
+	return string(runes[:maxRunes-3]) + "..."
 }
 
 func buildStockAdjustmentsFromOrderItems(orderItems []models.OrderItem) []dto.ItemStockAdjustment {

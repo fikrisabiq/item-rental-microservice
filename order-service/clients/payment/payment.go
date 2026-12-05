@@ -102,7 +102,7 @@ func (p *PaymentClient) GetPaymentByUUID(ctx context.Context, paymentUUID uuid.U
 	defer resp.Body.Close()
 
 	var response PaymentResponse
-	if err := json.NewDecoder(resp.Body).Decode(&response); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&response); err != nil {
 		if resp.StatusCode != http.StatusOK {
 			return nil, fmt.Errorf("payment response: HTTP %d", resp.StatusCode)
 		}
@@ -146,7 +146,7 @@ func (p *PaymentClient) CreatePaymentLink(ctx context.Context, reqPayload *dto.P
 	}
 	defer resp.Body.Close()
 
-	bodyBytes, err := io.ReadAll(resp.Body)
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return nil, err
 	}

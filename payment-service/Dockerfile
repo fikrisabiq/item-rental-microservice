@@ -19,7 +19,7 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /app/payment-service .
 
 # --- Tahap 3: Final Image ---
-FROM alpine:3.22
+FROM alpine:3.20
 
 # Instal paket esensial, dependensi wkhtmltopdf, font, dan buat non-root user demi keamanan
 RUN apk update && apk upgrade && \
@@ -37,11 +37,7 @@ RUN apk update && apk upgrade && \
       ttf-droid \
       ttf-freefont \
       ttf-liberation && \
-    apk add --no-cache --virtual .build-deps \
-      msttcorefonts-installer && \
-    update-ms-fonts && \
     fc-cache -f && \
-    apk del .build-deps && \
     rm -rf /var/cache/apk/* /tmp/* && \
     adduser -D -g '' appuser && \
     mkdir -p /app && \
@@ -50,9 +46,8 @@ RUN apk update && apk upgrade && \
 ENV TZ=Asia/Jakarta
 RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 
-# Salin binary wkhtmltopdf & wkhtmltoimage
+# Salin binary wkhtmltopdf
 COPY --from=wkhtmltopdf /bin/wkhtmltopdf /bin/wkhtmltopdf
-COPY --from=wkhtmltopdf /bin/wkhtmltoimage /bin/wkhtmltoimage
 
 WORKDIR /app
 

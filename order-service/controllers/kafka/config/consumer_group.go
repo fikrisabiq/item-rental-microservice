@@ -89,7 +89,7 @@ func (c *ConsumerGroup) ConsumeClaim(session sarama.ConsumerGroupSession, claim 
 				if backoff > 0 {
 					select {
 					case <-session.Context().Done():
-						return session.Context().Err()
+						return nil
 					case <-time.After(backoff):
 					}
 				}

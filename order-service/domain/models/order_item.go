@@ -14,6 +14,7 @@ type OrderItem struct {
 	Price     float64   `gorm:"type:decimal(15,2);not null"`
 	CreatedAt *time.Time
 	UpdatedAt *time.Time
+	Order     Order `gorm:"foreignKey:OrderID;references:ID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE;"`
 }
 
 func (OrderItem) TableName() string {

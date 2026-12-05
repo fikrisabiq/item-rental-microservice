@@ -3,12 +3,12 @@ pipeline {
 
   parameters {
     string(name: 'GIT_ORG', defaultValue: '', description: 'GitHub organization or username owning the repository')
+    string(name: 'GIT_REPO', defaultValue: '', description: 'Optional repository name (defaults to service name)')
   }
 
   environment {
     IMAGE_NAME = 'user-service'
     DEPLOY_DIR = '/opt/item-rental/user-service'
-    DOCKER_CREDENTIALS = credentials('docker-credential')
     SSH_KEY = credentials('ssh-key')
     HOST = credentials('host')
     USERNAME = credentials('username')
@@ -23,8 +23,40 @@ pipeline {
           if (!params.GIT_ORG?.trim()) {
             error('Parameter GIT_ORG is required')
           }
-          env.GIT_REPO_HTTPS = "https://github.com/${params.GIT_ORG.trim()}/${env.IMAGE_NAME}.git"
-          env.GIT_REPO_SSH = "git@github.com:${params.GIT_ORG.trim()}/${env.IMAGE_NAME}.git"
+          def repoName = params.GIT_REPO?.trim() ? params.GIT_REPO.trim() : env.IMAGE_NAME
+          env.GIT_REPO_HTTPS = "https://github.com/${params.GIT_ORG.trim()}/${repoName}.git"
+          env.GIT_REPO_SSH = "git@github.com:${params.GIT_ORG.trim()}/${repoName}.git"
+        }
+      }
+    }
+
+    stage('Set Target Branch') {
+      steps {
+        script {
+          echo "GIT_BRANCH: ${env.GIT_BRANCH}"
+          if (env.GIT_BRANCH == 'origin/main' || env.GIT_BRANCH == 'main') {
+            env.TARGET_BRANCH = 'main'
+          } else if (env.GIT_BRANCH == 'origin/development' || env.GIT_BRANCH == 'development') {
+            env.TARGET_BRANCH = 'development'
+          } else {
+            error("Unsupported branch: ${env.GIT_BRANCH}")
+          }
+          echo "TARGET_BRANCH: ${env.TARGET_BRANCH}"
+        }
+      }
+    }
+
+    stage('Checkout Code') {
+      steps {
+        script {
+          checkout([$class: 'GitSCM',
+            branches: [
+              [name: "*/${env.TARGET_BRANCH}"]
+            ],
+            userRemoteConfigs: [
+              [url: env.GIT_REPO_HTTPS, credentialsId: 'github-credential']
+            ]
+          ])
         }
       }
     }
@@ -50,54 +82,15 @@ pipeline {
       }
     }
 
-    stage('Set Target Branch') {
+    stage('Test') {
       when {
         expression { env.SKIP_CI != 'true' }
       }
       steps {
-        script {
-          echo "GIT_BRANCH: ${env.GIT_BRANCH}"
-          if (env.GIT_BRANCH == 'origin/main' || env.GIT_BRANCH == 'main') {
-            env.TARGET_BRANCH = 'main'
-          } else if (env.GIT_BRANCH == 'origin/development' || env.GIT_BRANCH == 'development') {
-            env.TARGET_BRANCH = 'development'
-          } else {
-            error("Unsupported branch: ${env.GIT_BRANCH}")
-          }
-
-          echo "TARGET_BRANCH: ${env.TARGET_BRANCH}"
-        }
-      }
-    }
-
-    stage('Checkout Code') {
-      when {
-        expression { env.SKIP_CI != 'true' }
-      }
-      steps {
-        script {
-          checkout([$class: 'GitSCM',
-            branches: [
-              [name: "*/${env.TARGET_BRANCH}"]
-            ],
-            userRemoteConfigs: [
-              [url: env.GIT_REPO_HTTPS, credentialsId: 'github-credential']
-            ]
-          ])
-        }
-      }
-    }
-
-    stage('Login to Docker Hub') {
-      when {
-        expression { env.SKIP_CI != 'true' }
-      }
-      steps {
-        withCredentials([usernamePassword(credentialsId: 'docker-credential', passwordVariable: 'DOCKER_PASSWORD', usernameVariable: 'DOCKER_USERNAME')]) {
-          sh '''
-            printf '%s' "$DOCKER_PASSWORD" | docker login -u "$DOCKER_USERNAME" --password-stdin
-          '''
-        }
+        sh '''
+          go vet ./...
+          go test -count=1 ./...
+        '''
       }
     }
 
@@ -106,10 +99,14 @@ pipeline {
         expression { env.SKIP_CI != 'true' }
       }
       steps {
-        sh '''
-          docker build -t "${DOCKER_CREDENTIALS_USR}/${IMAGE_NAME}:${BUILD_NUMBER}" .
-          docker push "${DOCKER_CREDENTIALS_USR}/${IMAGE_NAME}:${BUILD_NUMBER}"
-        '''
+        withCredentials([usernamePassword(credentialsId: 'docker-credential', passwordVariable: 'DOCKER_PASSWORD', usernameVariable: 'DOCKER_USERNAME')]) {
+          sh '''
+            trap 'docker logout >/dev/null 2>&1 || true' EXIT
+            printf '%s' "$DOCKER_PASSWORD" | docker login -u "$DOCKER_USERNAME" --password-stdin
+            docker build -t "${DOCKER_USERNAME}/${IMAGE_NAME}:${BUILD_NUMBER}" .
+            docker push "${DOCKER_USERNAME}/${IMAGE_NAME}:${BUILD_NUMBER}"
+          '''
+        }
       }
     }
 
@@ -118,31 +115,34 @@ pipeline {
         expression { env.SKIP_CI != 'true' }
       }
       steps {
-        sh '''
-          DOCKER_IMAGE="${DOCKER_CREDENTIALS_USR}/${IMAGE_NAME}:${BUILD_NUMBER}"
-          ENV_PAYLOAD_B64="$(
-            {
-              printf 'DOCKER_IMAGE=%s\n' "${DOCKER_IMAGE}"
-              printf 'TIMEZONE=%s\n' "Asia/Jakarta"
-              printf 'CONSUL_HTTP_URL=%s\n' "${CONSUL_HTTP_URL}"
-              printf 'CONSUL_HTTP_PATH=%s\n' "backend/user-service"
-              printf 'CONSUL_HTTP_TOKEN=%s\n' "${CONSUL_HTTP_TOKEN}"
-            } | base64 | tr -d '\n'
-          )"
+        withCredentials([usernamePassword(credentialsId: 'docker-credential', passwordVariable: 'DOCKER_PASSWORD', usernameVariable: 'DOCKER_USERNAME')]) {
+          sh '''
+            DOCKER_IMAGE="${DOCKER_USERNAME}/${IMAGE_NAME}:${BUILD_NUMBER}"
+            ENV_PAYLOAD_B64="$(
+              {
+                printf 'DOCKER_IMAGE=%s\n' "${DOCKER_IMAGE}"
+                printf 'TZ=%s\n' "Asia/Jakarta"
+                printf 'CONSUL_HTTP_URL=%s\n' "${CONSUL_HTTP_URL}"
+                printf 'CONSUL_HTTP_PATH=%s\n' "backend/user-service"
+                printf 'CONSUL_HTTP_TOKEN=%s\n' "${CONSUL_HTTP_TOKEN}"
+              } | base64 | tr -d '\n'
+            )"
 
-          {
-            printf 'ENV_PAYLOAD_B64=%s\n' "${ENV_PAYLOAD_B64}"
-            printf 'DEPLOY_DIR=%q\n' "${DEPLOY_DIR}"
-            printf 'TARGET_BRANCH=%q\n' "${TARGET_BRANCH}"
-            printf 'GIT_REPO_SSH=%q\n' "${GIT_REPO_SSH}"
-            cat <<'EOF'
+            {
+              printf 'ENV_PAYLOAD_B64=%s\n' "${ENV_PAYLOAD_B64}"
+              printf 'DEPLOY_DIR=%q\n' "${DEPLOY_DIR}"
+              printf 'TARGET_BRANCH=%q\n' "${TARGET_BRANCH}"
+              printf 'GIT_REPO_SSH=%q\n' "${GIT_REPO_SSH}"
+              cat <<'EOF'
 set -euo pipefail
+umask 077
 
 mkdir -p "$(dirname "${DEPLOY_DIR}")"
 if [ -d "${DEPLOY_DIR}/.git" ]; then
-  echo "Directory exists. Pulling latest changes."
+  echo "Directory exists. Updating branch ${TARGET_BRANCH}."
   cd "${DEPLOY_DIR}"
-  git pull origin "${TARGET_BRANCH}"
+  git fetch origin "${TARGET_BRANCH}"
+  git checkout -B "${TARGET_BRANCH}" "origin/${TARGET_BRANCH}"
 else
   echo "Directory does not exist. Cloning repository."
   git clone -b "${TARGET_BRANCH}" "${GIT_REPO_SSH}" "${DEPLOY_DIR}"
@@ -156,11 +156,11 @@ upsert_env() {
   local key="$1"
   local val="$2"
   local tmp_file
-  tmp_file="$(mktemp)"
+  tmp_file="$(mktemp "${DEPLOY_DIR}/.env.tmp.XXXXXX")"
   grep -v "^${key}=" "${DEPLOY_DIR}/.env" > "${tmp_file}" || true
   printf '%s=%s\n' "${key}" "${val}" >> "${tmp_file}"
+  chmod 600 "${tmp_file}"
   mv "${tmp_file}" "${DEPLOY_DIR}/.env"
-  chmod 600 "${DEPLOY_DIR}/.env"
 }
 
 while IFS='=' read -r key val; do
@@ -170,8 +170,9 @@ done < <(printf '%s' "${ENV_PAYLOAD_B64}" | base64 -d)
 sudo docker compose pull
 sudo docker compose up -d --no-build --force-recreate
 EOF
-          } | ssh -o StrictHostKeyChecking=accept-new -i "${SSH_KEY}" "${USERNAME}@${HOST}" "bash -s"
-        '''
+            } | ssh -o StrictHostKeyChecking=accept-new -i "${SSH_KEY}" "${USERNAME}@${HOST}" "bash -s"
+          '''
+        }
       }
     }
   }

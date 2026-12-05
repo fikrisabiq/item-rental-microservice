@@ -30,7 +30,7 @@ type UpdateItemRequest struct {
 }
 
 type UpdateItemStatusRequest struct {
-	ItemIDs []string                 `json:"itemIDs" validate:"required,min=1,dive,uuid"`
+	ItemIDs []string                 `json:"itemIDs" validate:"required,min=1,max=100,dive,uuid"`
 	Status  constants.ItemStatusName `json:"status" validate:"required,oneof=Available Rented Maintenance"`
 }
 
@@ -42,7 +42,7 @@ type ItemStockAdjustment struct {
 type AdjustItemStockRequest struct {
 	IdempotencyKey string                `json:"idempotencyKey,omitempty" validate:"omitempty,max=128"`
 	Action         string                `json:"action" validate:"required,oneof=deduct restore"`
-	Items          []ItemStockAdjustment `json:"items" validate:"required,min=1,dive"`
+	Items          []ItemStockAdjustment `json:"items" validate:"required,min=1,max=100,dive"`
 }
 
 type ItemCategorySummary struct {

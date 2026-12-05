@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"order-service/clients/config"
 	"order-service/common/util"
@@ -60,7 +61,7 @@ func (u *UserClient) getUser(ctx context.Context, endpoint string) (*UserData, e
 	defer resp.Body.Close()
 
 	var response UserResponse
-	if err := json.NewDecoder(resp.Body).Decode(&response); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&response); err != nil {
 		if resp.StatusCode == http.StatusUnauthorized {
 			return nil, errConstant.ErrUnauthorized
 		}

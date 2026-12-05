@@ -103,7 +103,7 @@ func (i *ItemClient) GetItemByUUID(ctx context.Context, itemUUID uuid.UUID) (*It
 	}
 	defer resp.Body.Close()
 
-	bodyBytes, err := io.ReadAll(resp.Body)
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return nil, err
 	}
@@ -156,7 +156,7 @@ func (i *ItemClient) AdjustStock(ctx context.Context, request *dto.AdjustItemSto
 	}
 	defer resp.Body.Close()
 
-	bodyBytes, err := io.ReadAll(resp.Body)
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return err
 	}
@@ -182,9 +182,7 @@ func (i *ItemClient) AdjustStock(ctx context.Context, request *dto.AdjustItemSto
 			if strings.Contains(lowerMsg, "stock") {
 				return errOrder.ErrItemOutOfStock
 			}
-			if strings.Contains(lowerMsg, "available") {
-				return errOrder.ErrItemNotAvailable
-			}
+			return errOrder.ErrItemNotAvailable
 		}
 		return fmt.Errorf("item response: %v", response.Message)
 	}

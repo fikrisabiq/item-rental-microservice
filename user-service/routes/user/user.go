@@ -24,15 +24,20 @@ func NewUserRoute(controller controllers.IControllerRegistry, group *gin.RouterG
 }
 
 func (u *UserRoute) Run() {
-	authLimiter := tollbooth.NewLimiter(10.0/60.0, &limiter.ExpirableOptions{
+	loginLimiter := tollbooth.NewLimiter(10.0/60.0, &limiter.ExpirableOptions{
 		DefaultExpirationTTL: time.Minute,
 	})
-	authLimiter.SetBurst(5)
+	loginLimiter.SetBurst(5)
+
+	registerLimiter := tollbooth.NewLimiter(10.0/60.0, &limiter.ExpirableOptions{
+		DefaultExpirationTTL: time.Minute,
+	})
+	registerLimiter.SetBurst(5)
 
 	group := u.group.Group("/auth")
 	group.GET("/user", middlewares.Authentication(), u.controller.GetUserController().GetUserLogin)
 	group.GET("/:uuid", middlewares.Authentication(), u.controller.GetUserController().GetUserByUUID)
-	group.POST("/login", middlewares.RateLimiter(authLimiter), u.controller.GetUserController().Login)
-	group.POST("/register", middlewares.RateLimiter(authLimiter), u.controller.GetUserController().Register)
+	group.POST("/login", middlewares.RateLimiter(loginLimiter), u.controller.GetUserController().Login)
+	group.POST("/register", middlewares.RateLimiter(registerLimiter), u.controller.GetUserController().Register)
 	group.PUT("/:uuid", middlewares.Authentication(), u.controller.GetUserController().Update)
 }

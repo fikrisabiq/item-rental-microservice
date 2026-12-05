@@ -110,7 +110,7 @@ func (p *PaymentRepository) FindByUUID(ctx context.Context, id string) (*models.
 		Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errWrap.WrapError(errPayment.ErrPaymentNotFound)
+			return nil, errPayment.ErrPaymentNotFound
 		}
 		logrus.Errorf("payment find by uuid query failed: %v", err)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
@@ -135,7 +135,7 @@ func (p *PaymentRepository) FindByOrderIDWithTx(ctx context.Context, tx *gorm.DB
 		Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errWrap.WrapError(errPayment.ErrPaymentNotFound)
+			return nil, errPayment.ErrPaymentNotFound
 		}
 		logrus.Errorf("payment find by order_id query failed: %v", err)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
@@ -157,7 +157,7 @@ func (p *PaymentRepository) FindByOrderIDForUpdate(ctx context.Context, tx *gorm
 		Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errWrap.WrapError(errPayment.ErrPaymentNotFound)
+			return nil, errPayment.ErrPaymentNotFound
 		}
 		logrus.Errorf("payment find by order_id for update query failed: %v", err)
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
@@ -231,7 +231,7 @@ func (p *PaymentRepository) Update(
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 	if result.RowsAffected == 0 {
-		return nil, errWrap.WrapError(errPayment.ErrPaymentNotFound)
+		return nil, errPayment.ErrPaymentNotFound
 	}
 	return &payment, nil
 }

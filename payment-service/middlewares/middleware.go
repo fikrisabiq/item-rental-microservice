@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -30,11 +31,16 @@ func HandlePanic() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		defer func() {
 			if r := recover(); r != nil {
-				logrus.Errorf("Recovered from panic: %v", r)
-				c.JSON(http.StatusInternalServerError, response.Response{
-					Status:  constants.Error,
-					Message: errConstant.ErrInternalServerError.Error(),
-				})
+				if r == http.ErrAbortHandler {
+					panic(r)
+				}
+				logrus.Errorf("Recovered from panic: %v\n%s", r, debug.Stack())
+				if !c.Writer.Written() {
+					c.JSON(http.StatusInternalServerError, response.Response{
+						Status:  constants.Error,
+						Message: errConstant.ErrInternalServerError.Error(),
+					})
+				}
 				c.Abort()
 			}
 		}()
@@ -42,10 +48,23 @@ func HandlePanic() gin.HandlerFunc {
 	}
 }
 
+func MaxBodySize(limit int64) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.Request.Body != nil {
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+		}
+		c.Next()
+	}
+}
+
 func RateLimiter(lmt *limiter.Limiter) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		err := tollbooth.LimitByRequest(lmt, c.Writer, c.Request)
-		if err != nil {
+		// Do not throttle Midtrans server-to-server payment webhook callbacks.
+		if c.Request.URL.Path == "/api/v1/payment/webhook" {
+			c.Next()
+			return
+		}
+		if err := tollbooth.LimitByKeys(lmt, []string{c.ClientIP()}); err != nil {
 			c.JSON(http.StatusTooManyRequests, response.Response{
 				Status:  constants.Error,
 				Message: errConstant.ErrTooManyRequests.Error(),
@@ -85,7 +104,7 @@ func validateAPIKey(c *gin.Context) error {
 	serviceName := strings.TrimSpace(c.GetHeader(constants.XServiceName))
 	signatureKey := config.Config.SignatureKey
 
-	if apiKey == "" || requestAt == "" || serviceName == "" || signatureKey == "" {
+	if apiKey == "" || requestAt == "" || serviceName == "" || signatureKey == "" || strings.Contains(serviceName, ":") {
 		return errConstant.ErrUnauthorized
 	}
 
@@ -103,7 +122,7 @@ func validateAPIKey(c *gin.Context) error {
 	hash.Write([]byte(validateKey))
 	resultHash := hex.EncodeToString(hash.Sum(nil))
 
-	if subtle.ConstantTimeCompare([]byte(apiKey), []byte(resultHash)) != 1 {
+	if subtle.ConstantTimeCompare([]byte(strings.ToLower(apiKey)), []byte(resultHash)) != 1 {
 		return errConstant.ErrUnauthorized
 	}
 	return nil

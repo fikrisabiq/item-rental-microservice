@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -28,13 +29,17 @@ const apiKeyTimestampSkew = 5 * time.Minute
 func HandlePanic() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		defer func() {
-			err := recover()
-			if err != nil {
-				logrus.Errorf("Recovered from panic: %v", err)
-				c.JSON(http.StatusInternalServerError, response.Response{
-					Status:  constants.Error,
-					Message: errConstant.ErrInternalServerError.Error(),
-				})
+			if r := recover(); r != nil {
+				if r == http.ErrAbortHandler {
+					panic(r)
+				}
+				logrus.Errorf("Recovered from panic: %v\n%s", r, debug.Stack())
+				if !c.Writer.Written() {
+					c.JSON(http.StatusInternalServerError, response.Response{
+						Status:  constants.Error,
+						Message: errConstant.ErrInternalServerError.Error(),
+					})
+				}
 				c.Abort()
 			}
 		}()
@@ -42,10 +47,18 @@ func HandlePanic() gin.HandlerFunc {
 	}
 }
 
+func MaxBodySize(limit int64) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.Request.Body != nil {
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+		}
+		c.Next()
+	}
+}
+
 func RateLimiter(lmt *limiter.Limiter) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		err := tollbooth.LimitByRequest(lmt, c.Writer, c.Request)
-		if err != nil {
+		if err := tollbooth.LimitByKeys(lmt, []string{c.ClientIP()}); err != nil {
 			c.JSON(http.StatusTooManyRequests, response.Response{
 				Status:  constants.Error,
 				Message: errConstant.ErrTooManyRequests.Error(),
@@ -78,7 +91,7 @@ func validateAPIKey(c *gin.Context) error {
 	serviceName := strings.TrimSpace(c.GetHeader(constants.XServiceName))
 	signatureKey := config.Config.SignatureKey
 
-	if signatureKey == "" || apiKey == "" || requestAt == "" || serviceName == "" {
+	if signatureKey == "" || apiKey == "" || requestAt == "" || serviceName == "" || strings.Contains(serviceName, ":") {
 		return errConstant.ErrUnauthorized
 	}
 
@@ -96,7 +109,7 @@ func validateAPIKey(c *gin.Context) error {
 	hash.Write([]byte(validateKey))
 	resultHash := hex.EncodeToString(hash.Sum(nil))
 
-	if subtle.ConstantTimeCompare([]byte(apiKey), []byte(resultHash)) != 1 {
+	if subtle.ConstantTimeCompare([]byte(strings.ToLower(apiKey)), []byte(resultHash)) != 1 {
 		return errConstant.ErrUnauthorized
 	}
 	return nil

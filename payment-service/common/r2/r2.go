@@ -49,6 +49,7 @@ func NewR2Client(cfg R2Config) (IR2Client, error) {
 	endpoint := fmt.Sprintf("https://%s.r2.cloudflarestorage.com", cfg.AccountID)
 	s3Client := s3.NewFromConfig(awsCfg, func(o *s3.Options) {
 		o.BaseEndpoint = aws.String(endpoint)
+		o.UsePathStyle = true
 	})
 
 	return &R2Client{
@@ -58,8 +59,11 @@ func NewR2Client(cfg R2Config) (IR2Client, error) {
 }
 
 func (r *R2Client) UploadFile(ctx context.Context, filename string, data []byte) (string, error) {
-	if r.config.AccountID == "" || r.config.BucketName == "" {
+	if r.config.AccountID == "" || r.config.AccessKeyID == "" || r.config.SecretAccessKey == "" || r.config.BucketName == "" {
 		return "", fmt.Errorf("cloudflare r2 is not configured")
+	}
+	if strings.TrimSpace(r.config.PublicURL) == "" {
+		return "", fmt.Errorf("cloudflare r2 publicURL is not configured")
 	}
 
 	const timeoutInSeconds = 60
@@ -84,15 +88,11 @@ func (r *R2Client) UploadFile(ctx context.Context, filename string, data []byte)
 		return "", err
 	}
 
-	if r.config.PublicURL != "" {
-		return fmt.Sprintf("%s/%s", strings.TrimRight(r.config.PublicURL, "/"), cleanKey), nil
-	}
-
-	return fmt.Sprintf("https://%s.r2.cloudflarestorage.com/%s/%s", r.config.AccountID, r.config.BucketName, cleanKey), nil
+	return fmt.Sprintf("%s/%s", strings.TrimRight(strings.TrimSpace(r.config.PublicURL), "/"), cleanKey), nil
 }
 
 func (r *R2Client) DeleteFile(ctx context.Context, key string) error {
-	if r.config.AccountID == "" || r.config.BucketName == "" {
+	if r.config.AccountID == "" || r.config.AccessKeyID == "" || r.config.SecretAccessKey == "" || r.config.BucketName == "" {
 		return fmt.Errorf("cloudflare r2 is not configured")
 	}
 

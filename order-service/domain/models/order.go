@@ -13,11 +13,11 @@ type Order struct {
 	UserID    uuid.UUID             `gorm:"type:uuid;not null;index"`
 	PaymentID uuid.UUID             `gorm:"type:uuid;not null;index"`
 	Amount    float64               `gorm:"type:decimal(15,2);not null"`
-	Status    constants.OrderStatus `gorm:"type:int;not null"`
-	Date      time.Time             `gorm:"type:timestamp;not null"`
-	IsPaid        bool       `gorm:"type:boolean;not null"`
-	StockRestored bool       `gorm:"type:boolean;not null;default:false"`
-	PaidAt        *time.Time `gorm:"type:timestamp"`
+	Status        constants.OrderStatus `gorm:"type:int;not null"`
+	Date          time.Time             `gorm:"type:timestamptz;not null"`
+	IsPaid        bool                  `gorm:"type:boolean;not null"`
+	StockRestored bool                  `gorm:"type:boolean;not null;default:false"`
+	PaidAt        *time.Time            `gorm:"type:timestamptz"`
 	CreatedAt     *time.Time
 	UpdatedAt     *time.Time
 }

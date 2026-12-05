@@ -14,6 +14,7 @@ import (
 	"item-service/constants"
 	errConstant "item-service/constants/error"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -30,11 +31,16 @@ func HandlePanic() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		defer func() {
 			if r := recover(); r != nil {
-				logrus.Errorf("Recovered from panic: %v", r)
-				c.JSON(http.StatusInternalServerError, response.Response{
-					Status:  constants.Error,
-					Message: errConstant.ErrInternalServerError.Error(),
-				})
+				if r == http.ErrAbortHandler {
+					panic(r)
+				}
+				logrus.Errorf("Recovered from panic: %v\n%s", r, debug.Stack())
+				if !c.Writer.Written() {
+					c.JSON(http.StatusInternalServerError, response.Response{
+						Status:  constants.Error,
+						Message: errConstant.ErrInternalServerError.Error(),
+					})
+				}
 				c.Abort()
 			}
 		}()
@@ -44,8 +50,7 @@ func HandlePanic() gin.HandlerFunc {
 
 func RateLimiter(lmt *limiter.Limiter) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		err := tollbooth.LimitByRequest(lmt, c.Writer, c.Request)
-		if err != nil {
+		if err := tollbooth.LimitByKeys(lmt, []string{c.ClientIP()}); err != nil {
 			c.JSON(http.StatusTooManyRequests, response.Response{
 				Status:  constants.Error,
 				Message: errConstant.ErrTooManyRequests.Error(),
@@ -85,7 +90,7 @@ func validateAPIKey(c *gin.Context) error {
 	serviceName := strings.TrimSpace(c.GetHeader(constants.XServiceName))
 	signatureKey := config.Config.SignatureKey
 
-	if signatureKey == "" || apiKey == "" || requestAt == "" || serviceName == "" {
+	if signatureKey == "" || apiKey == "" || requestAt == "" || serviceName == "" || strings.Contains(serviceName, ":") {
 		return errConstant.ErrUnauthorized
 	}
 
@@ -128,10 +133,6 @@ func validateInternalAPIKey(c *gin.Context) error {
 		return errConstant.ErrUnauthorized
 	}
 
-	if !isAllowedInternalService(serviceName) {
-		return errConstant.ErrForbidden
-	}
-
 	reqUnix, err := strconv.ParseInt(requestAt, 10, 64)
 	if err != nil {
 		return errConstant.ErrUnauthorized
@@ -148,6 +149,10 @@ func validateInternalAPIKey(c *gin.Context) error {
 
 	if subtle.ConstantTimeCompare([]byte(apiKey), []byte(expected)) != 1 {
 		return errConstant.ErrUnauthorized
+	}
+
+	if !isAllowedInternalService(serviceName) {
+		return errConstant.ErrForbidden
 	}
 	return nil
 }

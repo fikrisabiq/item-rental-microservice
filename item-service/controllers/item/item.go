@@ -10,6 +10,7 @@ import (
 	"item-service/domain/dto"
 	"item-service/services"
 	"net/http"
+	"reflect"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -17,9 +18,26 @@ import (
 	"github.com/go-playground/validator/v10"
 )
 
-var validate = validator.New()
+const (
+	maxJSONBodyBytes      int64 = 1 << 20
+	maxMultipartBodyBytes int64 = 55 << 20 // 55 MiB (10 x 5 MiB images + multipart overhead)
+)
 
-const maxMultipartBodyBytes int64 = 55 << 20 // 55 MiB (10 x 5 MiB images + multipart overhead)
+var validate = newValidator()
+
+func newValidator() *validator.Validate {
+	v := validator.New()
+	v.RegisterTagNameFunc(func(fld reflect.StructField) string {
+		for _, tag := range []string{"json", "form"} {
+			name := strings.SplitN(fld.Tag.Get(tag), ",", 2)[0]
+			if name != "" && name != "-" {
+				return name
+			}
+		}
+		return fld.Name
+	})
+	return v
+}
 
 type ItemController struct {
 	service services.IServiceRegistry
@@ -291,6 +309,7 @@ func (ctrl *ItemController) Update(c *gin.Context) {
 
 func (ctrl *ItemController) UpdateStatus(c *gin.Context) {
 	var request dto.UpdateItemStatusRequest
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxJSONBodyBytes)
 	if err := c.ShouldBindJSON(&request); err != nil {
 		errMessage := http.StatusText(http.StatusBadRequest)
 		response.HttpResponse(response.ParamHTTPResp{
@@ -332,6 +351,7 @@ func (ctrl *ItemController) UpdateStatus(c *gin.Context) {
 
 func (ctrl *ItemController) AdjustStock(c *gin.Context) {
 	var request dto.AdjustItemStockRequest
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxJSONBodyBytes)
 	if err := c.ShouldBindJSON(&request); err != nil {
 		errMessage := http.StatusText(http.StatusBadRequest)
 		response.HttpResponse(response.ParamHTTPResp{

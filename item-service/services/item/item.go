@@ -93,11 +93,12 @@ func (i *ItemService) resolveCategoryFilter(ctx context.Context, categoryUUID *s
 	}
 
 	trimmed := strings.TrimSpace(*categoryUUID)
-	if _, err := uuid.Parse(trimmed); err != nil {
+	parsed, err := uuid.Parse(trimmed)
+	if err != nil {
 		return nil, errConstant.ErrInvalidUUID
 	}
 
-	category, err := i.repository.GetCategory().FindByUUID(ctx, trimmed)
+	category, err := i.repository.GetCategory().FindByUUID(ctx, parsed.String())
 	if err != nil {
 		return nil, err
 	}
@@ -155,11 +156,12 @@ func (i *ItemService) GetAllWithoutPagination(ctx context.Context, categoryUUID 
 }
 
 func (i *ItemService) GetByUUID(ctx context.Context, itemUUID string) (*dto.ItemResponse, error) {
-	if _, err := uuid.Parse(itemUUID); err != nil {
+	parsed, err := uuid.Parse(strings.TrimSpace(itemUUID))
+	if err != nil {
 		return nil, errConstant.ErrInvalidUUID
 	}
 
-	item, err := i.repository.GetItem().FindByUUID(ctx, itemUUID)
+	item, err := i.repository.GetItem().FindByUUID(ctx, parsed.String())
 	if err != nil {
 		return nil, err
 	}
@@ -248,7 +250,7 @@ func (i *ItemService) uploadImages(ctx context.Context, images []multipart.FileH
 	for _, image := range images {
 		url, key, err := i.processAndUploadImage(ctx, image)
 		if err != nil {
-			i.cleanupUploadedKeys(ctx, keys)
+			i.cleanupUploadedKeys(context.WithoutCancel(ctx), keys)
 			return nil, nil, err
 		}
 		urls = append(urls, url)
@@ -262,12 +264,12 @@ func (i *ItemService) Create(ctx context.Context, request *dto.ItemRequest) (*dt
 	code := strings.TrimSpace(request.Code)
 	name := strings.TrimSpace(request.Name)
 	description := strings.TrimSpace(request.Description)
-	categoryUUID := strings.TrimSpace(request.CategoryID)
-	if _, err := uuid.Parse(categoryUUID); err != nil {
+	parsedCategoryUUID, err := uuid.Parse(strings.TrimSpace(request.CategoryID))
+	if err != nil {
 		return nil, errConstant.ErrInvalidUUID
 	}
 
-	category, err := i.repository.GetCategory().FindByUUID(ctx, categoryUUID)
+	category, err := i.repository.GetCategory().FindByUUID(ctx, parsedCategoryUUID.String())
 	if err != nil {
 		return nil, err
 	}
@@ -286,6 +288,9 @@ func (i *ItemService) Create(ctx context.Context, request *dto.ItemRequest) (*dt
 	}
 
 	status := constants.Available
+	if request.Stock == 0 {
+		status = constants.Rented
+	}
 
 	item, err := i.repository.GetItem().Create(ctx, &models.Item{
 		CategoryID:  category.ID,
@@ -311,21 +316,23 @@ func (i *ItemService) Update(
 	itemUUID string,
 	request *dto.UpdateItemRequest,
 ) (*dto.ItemResponse, error) {
-	if _, err := uuid.Parse(itemUUID); err != nil {
+	parsedItemUUID, err := uuid.Parse(strings.TrimSpace(itemUUID))
+	if err != nil {
 		return nil, errConstant.ErrInvalidUUID
 	}
+	canonicalItemUUID := parsedItemUUID.String()
 
-	item, err := i.repository.GetItem().FindByUUID(ctx, itemUUID)
+	item, err := i.repository.GetItem().FindByUUID(ctx, canonicalItemUUID)
 	if err != nil {
 		return nil, err
 	}
 
-	categoryUUID := strings.TrimSpace(request.CategoryID)
-	if _, err := uuid.Parse(categoryUUID); err != nil {
+	parsedCategoryUUID, err := uuid.Parse(strings.TrimSpace(request.CategoryID))
+	if err != nil {
 		return nil, errConstant.ErrInvalidUUID
 	}
 
-	category, err := i.repository.GetCategory().FindByUUID(ctx, categoryUUID)
+	category, err := i.repository.GetCategory().FindByUUID(ctx, parsedCategoryUUID.String())
 	if err != nil {
 		return nil, err
 	}
@@ -366,7 +373,7 @@ func (i *ItemService) Update(
 		replaceImages = true
 	}
 
-	updated, replacedImages, err := i.repository.GetItem().Update(ctx, itemUUID, &models.Item{
+	updated, replacedImages, err := i.repository.GetItem().Update(ctx, canonicalItemUUID, &models.Item{
 		CategoryID:  category.ID,
 		Code:        code,
 		Name:        name,
@@ -447,22 +454,16 @@ func (i *ItemService) AdjustStock(ctx context.Context, request *dto.AdjustItemSt
 }
 
 func (i *ItemService) Delete(ctx context.Context, itemUUID string) error {
-	if _, err := uuid.Parse(itemUUID); err != nil {
+	parsed, err := uuid.Parse(strings.TrimSpace(itemUUID))
+	if err != nil {
 		return errConstant.ErrInvalidUUID
 	}
+	canonicalUUID := parsed.String()
 
-	item, err := i.repository.GetItem().FindByUUID(ctx, itemUUID)
-	if err != nil {
+	if _, err := i.repository.GetItem().FindByUUID(ctx, canonicalUUID); err != nil {
 		return err
 	}
 
-	if err := i.repository.GetItem().Delete(ctx, itemUUID); err != nil {
-		return err
-	}
-
-	if len(item.Images) > 0 {
-		i.cleanupImageURLs(ctx, item.Images)
-	}
-
-	return nil
+	// Retain R2 objects on soft-delete so historical orders and soft-delete recovery remain intact.
+	return i.repository.GetItem().Delete(ctx, canonicalUUID)
 }

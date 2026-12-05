@@ -14,6 +14,7 @@ type Kafka struct {
 	brokers  []string
 	mu       sync.RWMutex
 	producer sarama.SyncProducer
+	closed   bool
 }
 
 type IKafka interface {
@@ -28,25 +29,37 @@ func NewKafkaProducer(brokers []string) IKafka {
 	}
 }
 
-func (k *Kafka) ensureProducer() error {
+func (k *Kafka) getOrCreateProducer() (sarama.SyncProducer, error) {
 	k.mu.RLock()
-	if k.producer != nil {
+	if k.closed {
 		k.mu.RUnlock()
-		return nil
+		return nil, errors.New("kafka producer is closed")
+	}
+	if k.producer != nil {
+		p := k.producer
+		k.mu.RUnlock()
+		return p, nil
 	}
 	k.mu.RUnlock()
 
 	k.mu.Lock()
 	defer k.mu.Unlock()
 
+	if k.closed {
+		return nil, errors.New("kafka producer is closed")
+	}
 	if k.producer != nil {
-		return nil
+		return k.producer, nil
 	}
 
 	config := sarama.NewConfig()
 	config.Producer.Return.Successes = true
 	config.Producer.RequiredAcks = sarama.WaitForAll
-	config.Producer.Retry.Max = configApp.Config.Kafka.MaxRetry
+	maxRetry := configApp.Config.Kafka.MaxRetry
+	if maxRetry <= 0 {
+		maxRetry = 3
+	}
+	config.Producer.Retry.Max = maxRetry
 	if configApp.Config.Kafka.TimeoutInMS > 0 {
 		timeout := time.Duration(configApp.Config.Kafka.TimeoutInMS) * time.Millisecond
 		config.Net.DialTimeout = timeout
@@ -57,22 +70,23 @@ func (k *Kafka) ensureProducer() error {
 	producer, err := sarama.NewSyncProducer(k.brokers, config)
 	if err != nil {
 		logrus.Errorf("Failed to create producer: %v", err)
-		return err
+		return nil, err
 	}
 	k.producer = producer
-	return nil
+	return producer, nil
 }
 
 func (k *Kafka) resetProducer(failed sarama.SyncProducer) {
 	k.mu.Lock()
-	defer k.mu.Unlock()
-
 	if k.producer == failed && failed != nil {
+		k.producer = nil
+		k.mu.Unlock()
 		if err := failed.Close(); err != nil {
 			logrus.Errorf("Failed to close producer: %v", err)
 		}
-		k.producer = nil
+		return
 	}
+	k.mu.Unlock()
 }
 
 func (k *Kafka) ProduceMessage(topic string, data []byte) error {
@@ -87,7 +101,8 @@ func (k *Kafka) ProduceMessageWithKey(topic, key string, data []byte) error {
 		return errors.New("kafka topic is required")
 	}
 
-	if err := k.ensureProducer(); err != nil {
+	producer, err := k.getOrCreateProducer()
+	if err != nil {
 		return err
 	}
 
@@ -100,24 +115,7 @@ func (k *Kafka) ProduceMessageWithKey(topic, key string, data []byte) error {
 		message.Key = sarama.StringEncoder(key)
 	}
 
-	// Hold RLock during SendMessage so resetProducer/Close cannot close the producer concurrently.
-	k.mu.RLock()
-	producer := k.producer
-	if producer == nil {
-		k.mu.RUnlock()
-		if err := k.ensureProducer(); err != nil {
-			return err
-		}
-		k.mu.RLock()
-		producer = k.producer
-		if producer == nil {
-			k.mu.RUnlock()
-			return errors.New("kafka producer unavailable")
-		}
-	}
 	partition, offset, err := producer.SendMessage(message)
-	k.mu.RUnlock()
-
 	if err != nil {
 		logrus.Errorf("Failed to produce message to kafka: %v", err)
 		k.resetProducer(producer)
@@ -130,12 +128,13 @@ func (k *Kafka) ProduceMessageWithKey(topic, key string, data []byte) error {
 
 func (k *Kafka) Close() error {
 	k.mu.Lock()
-	defer k.mu.Unlock()
+	k.closed = true
+	producer := k.producer
+	k.producer = nil
+	k.mu.Unlock()
 
-	if k.producer == nil {
+	if producer == nil {
 		return nil
 	}
-	err := k.producer.Close()
-	k.producer = nil
-	return err
+	return producer.Close()
 }

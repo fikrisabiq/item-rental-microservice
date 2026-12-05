@@ -7,6 +7,7 @@ import (
 	errOrder "order-service/constants/error/order"
 	"order-service/domain/dto"
 	"order-service/services"
+	"runtime/debug"
 
 	"github.com/IBM/sarama"
 	"github.com/sirupsen/logrus"
@@ -29,8 +30,8 @@ func NewPaymentKafka(service services.IServiceRegistry) IPaymentKafka {
 func (p *PaymentKafka) HandlePayment(ctx context.Context, message *sarama.ConsumerMessage) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			logrus.Errorf("recovered from panic while handling payment message: %v", r)
-			err = fmt.Errorf("panic recovered: %v", r)
+			logrus.Errorf("recovered from panic while handling payment message: %v\n%s", r, debug.Stack())
+			err = fmt.Errorf("%w: panic recovered: %v", errOrder.ErrInvalidKafkaPayload, r)
 		}
 	}()
 

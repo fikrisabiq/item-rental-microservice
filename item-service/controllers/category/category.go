@@ -9,13 +9,30 @@ import (
 	"item-service/domain/dto"
 	"item-service/services"
 	"net/http"
+	"reflect"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/go-playground/validator/v10"
 )
 
-var validate = validator.New()
+const maxJSONBodyBytes int64 = 1 << 20
+
+var validate = newValidator()
+
+func newValidator() *validator.Validate {
+	v := validator.New()
+	v.RegisterTagNameFunc(func(fld reflect.StructField) string {
+		for _, tag := range []string{"json", "form"} {
+			name := strings.SplitN(fld.Tag.Get(tag), ",", 2)[0]
+			if name != "" && name != "-" {
+				return name
+			}
+		}
+		return fld.Name
+	})
+	return v
+}
 
 type CategoryController struct {
 	service services.IServiceRegistry
@@ -142,6 +159,7 @@ func (ctrl *CategoryController) GetByUUID(c *gin.Context) {
 
 func (ctrl *CategoryController) Create(c *gin.Context) {
 	var request dto.CategoryRequest
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxJSONBodyBytes)
 	if err := c.ShouldBindJSON(&request); err != nil {
 		errMessage := http.StatusText(http.StatusBadRequest)
 		response.HttpResponse(response.ParamHTTPResp{
@@ -189,6 +207,7 @@ func (ctrl *CategoryController) Create(c *gin.Context) {
 
 func (ctrl *CategoryController) Update(c *gin.Context) {
 	var request dto.UpdateCategoryRequest
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxJSONBodyBytes)
 	if err := c.ShouldBindJSON(&request); err != nil {
 		errMessage := http.StatusText(http.StatusBadRequest)
 		response.HttpResponse(response.ParamHTTPResp{

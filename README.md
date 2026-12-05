@@ -66,7 +66,7 @@ Setiap layanan memiliki database terpisah, `config.json.example`, `docker-compos
 | Service | Port Default | Database Default | Tabel Database | Integrasi | Tanggung Jawab Utama | Dokumentasi |
 | :--- | :---: | :--- | :--- | :--- | :--- | :--- |
 | **User Service** | `8001` | `user_service` | `roles`, `users` | PostgreSQL | Registrasi, login (JWT), profil user, manajemen role (`ADMIN`, `CUSTOMER`), auto-seeder | [README](./user-service/README.md) |
-| **Item Service** | `8002` | `item_service` | `categories`, `items` | PostgreSQL, `user-service`, Cloudflare R2 | CRUD kategori & barang, penyesuaian stok atomik & status (`Available`, `Rented`, `Maintenance`), upload gambar | [README](./item-service/README.md) |
+| **Item Service** | `8002` | `item_service` | `categories`, `items`, `stock_adjustment_logs` | PostgreSQL, `user-service`, Cloudflare R2 | CRUD kategori & barang, penyesuaian stok atomik & status (`Available`, `Rented`, `Maintenance`), upload gambar | [README](./item-service/README.md) |
 | **Payment Service** | `8003` | `payment_service` | `payments`, `payment_histories` | PostgreSQL, `user-service`, Midtrans, Cloudflare R2, Kafka (Producer) | Pembuatan payment link, webhook Midtrans (SHA-512), generate invoice PDF ke R2, publish event Kafka | [README](./payment-service/README.md) |
 | **Order Service** | `8004` | `order_service` | `orders`, `order_items`, `order_histories` | PostgreSQL, `user-service`, `item-service`, `payment-service`, Kafka (Consumer) | Pembuatan & daftar pesanan sewa, potongan/pengembalian stok atomik, consume callback pembayaran | [README](./order-service/README.md) |
 
@@ -81,13 +81,13 @@ Setiap layanan memiliki database terpisah, `config.json.example`, `docker-compos
 
 ### Item Service (`http://localhost:8002`)
 - **Category (`/api/v1/category`)**: `GET /` *(API Key)*, `GET /:uuid` *(API Key)*, `GET /pagination` *(Admin, Customer)*, `POST /` *(Admin)*, `PUT /:uuid` *(Admin)*, `DELETE /:uuid` *(Admin)*
-- **Item (`/api/v1/item`)**: `GET /` *(API Key)*, `GET /:uuid` *(API Key)*, `PATCH /status` *(API Key)*, `PATCH /stock` *(API Key — `deduct`/`restore` stok atomik)*, `GET /pagination` *(Admin, Customer)*, `POST /` *(Admin, multipart/form-data)*, `PUT /:uuid` *(Admin, multipart/form-data)*, `DELETE /:uuid` *(Admin)*
+- **Item (`/api/v1/item`)**: `GET /` *(API Key)*, `GET /:uuid` *(API Key)*, `PATCH /status` *(Internal HMAC)*, `PATCH /stock` *(Internal HMAC — `deduct`/`restore` stok atomik)*, `GET /pagination` *(Admin, Customer)*, `POST /` *(Admin, multipart/form-data)*, `PUT /:uuid` *(Admin, multipart/form-data)*, `DELETE /:uuid` *(Admin)*
 
 ### Payment Service (`http://localhost:8003`)
 - `POST /api/v1/payment/webhook` — Menerima notifikasi webhook dari Midtrans *(Terverifikasi SHA-512)*
 - `GET /api/v1/payment` — Daftar pembayaran dengan pagination *(Admin)*
 - `GET /api/v1/payment/:uuid` — Detail pembayaran berdasarkan UUID *(Admin, Customer)*
-- `POST /api/v1/payment` — Buat transaksi & payment link Midtrans *(Customer)*
+- `POST /api/v1/payment` — Buat transaksi & payment link Midtrans *(Internal HMAC + Customer JWT)*
 
 ### Order Service (`http://localhost:8004`)
 - `GET /api/v1/order` — Daftar pesanan dengan pagination *(Admin: semua pesanan; Customer: pesanan sendiri)*
@@ -144,7 +144,7 @@ cp ../.env.example .env
 
 Lalu lengkapi isi `config.json` pada masing-masing service:
 1. Isi kredensial PostgreSQL, `signatureKey`, `allowedOrigins`, JWT secret (`user-service`), Cloudflare R2 (`item-service` & `payment-service`), Midtrans (`payment-service`), dan Kafka (`payment-service` & `order-service`).
-2. Pastikan nilai `signatureKey` pada `internalService` di service pemanggil sesuai dengan `signatureKey` milik service tujuan (`user-service`, `item-service`, `payment-service`). Header `x-request-at` divalidasi dengan toleransi waktu `±5 menit`.
+2. Pastikan nilai `signatureKey` dan `internalSignatureKey` (untuk endpoint HMAC internal `item-service` & `payment-service`, dengan `internalAllowedServices: ["order-service"]`) pada `internalService` di service pemanggil sesuai dengan milik service tujuan. Header `x-request-at` divalidasi dengan toleransi waktu `±5 menit`.
 3. Pastikan konfigurasi topic Kafka diselaraskan:
    - `payment-service`: `"topic": "payment-service-callback"`
    - `order-service`: `"topics": ["payment-service-callback"]` serta isi `"groupID"` (mis. `"order-service-group"`).

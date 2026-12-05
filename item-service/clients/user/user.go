@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"item-service/clients/config"
 	"item-service/common/util"
 	config2 "item-service/config"
@@ -62,7 +63,7 @@ func (u *UserClient) GetUserByToken(ctx context.Context) (*UserData, error) {
 	defer resp.Body.Close()
 
 	var response UserResponse
-	if err := json.NewDecoder(resp.Body).Decode(&response); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&response); err != nil {
 		if resp.StatusCode == http.StatusUnauthorized {
 			return nil, errConstant.ErrUnauthorized
 		}
