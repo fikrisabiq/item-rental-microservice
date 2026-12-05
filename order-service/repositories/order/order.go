@@ -20,12 +20,16 @@ import (
 
 var allowedOrderSortColumns = map[string]string{
 	"created_at": "created_at",
+	"createdat":  "created_at",
 	"updated_at": "updated_at",
+	"updatedat":  "updated_at",
 	"code":       "code",
 	"amount":     "amount",
 	"status":     "status",
 	"date":       "date",
+	"orderdate":  "date",
 	"is_paid":    "is_paid",
+	"ispaid":     "is_paid",
 }
 
 func buildOrderSort(sortColumn, sortOrder *string) string {
@@ -59,7 +63,6 @@ type IOrderRepository interface {
 	FindByUUIDWithTx(context.Context, *gorm.DB, string) (*models.Order, error)
 	FindByUUIDForUpdate(context.Context, *gorm.DB, string) (*models.Order, error)
 	Create(context.Context, *gorm.DB, *models.Order) (*models.Order, error)
-	Update(context.Context, *gorm.DB, *models.Order, uuid.UUID) error
 	UpdateFields(context.Context, *gorm.DB, map[string]any, uuid.UUID) error
 }
 
@@ -238,7 +241,11 @@ func (o *OrderRepository) Create(
 		IsPaid: param.IsPaid,
 	}
 
-	err = tx.
+	db := tx
+	if db == nil {
+		db = o.db
+	}
+	err = db.
 		WithContext(ctx).
 		Create(order).
 		Error
@@ -247,27 +254,6 @@ func (o *OrderRepository) Create(
 		return nil, errWrap.WrapError(errConstant.ErrSQLError)
 	}
 	return order, nil
-}
-
-func (o *OrderRepository) Update(
-	ctx context.Context,
-	tx *gorm.DB,
-	request *models.Order,
-	orderUUID uuid.UUID,
-) error {
-	result := tx.
-		WithContext(ctx).
-		Model(&models.Order{}).
-		Where("uuid = ?", orderUUID).
-		Updates(request)
-	if result.Error != nil {
-		logrus.Errorf("order update query failed for uuid %s: %v", orderUUID, result.Error)
-		return errWrap.WrapError(errConstant.ErrSQLError)
-	}
-	if result.RowsAffected == 0 {
-		return errWrap.WrapError(errOrder.ErrOrderNotFound)
-	}
-	return nil
 }
 
 func (o *OrderRepository) UpdateFields(

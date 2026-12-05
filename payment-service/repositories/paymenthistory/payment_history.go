@@ -32,7 +32,11 @@ func (p *PaymentHistoryRepository) Create(
 		Status:    req.Status,
 	}
 
-	err := tx.
+	db := tx
+	if db == nil {
+		db = p.db
+	}
+	err := db.
 		WithContext(ctx).
 		Create(&paymentHistory).
 		Error

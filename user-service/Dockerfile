@@ -1,7 +1,7 @@
 # --- Tahap 1: Builder ---
 FROM golang:1.27-alpine AS builder
 
-RUN apk update && apk add --no-cache git openssh tzdata
+RUN apk update && apk add --no-cache git tzdata
 
 WORKDIR /app
 
@@ -30,9 +30,14 @@ WORKDIR /app
 # Hanya salin binary; konfigurasi (.env / config.json) disediakan saat runtime via env/mount/Consul
 COPY --from=builder --chown=appuser:appuser /app/user-service /app/user-service
 
+ENV TZ=Asia/Jakarta
+
 # Jalankan container sebagai non-root user
 USER appuser
 
 EXPOSE 8001
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD curl -fsS http://127.0.0.1:8001/ >/dev/null || exit 1
 
 ENTRYPOINT ["/app/user-service"]

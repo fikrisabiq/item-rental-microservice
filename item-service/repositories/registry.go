@@ -8,7 +8,8 @@ import (
 )
 
 type Registry struct {
-	db *gorm.DB
+	category categoryRepo.ICategoryRepository
+	item     itemRepo.IItemRepository
 }
 
 type IRepositoryRegistry interface {
@@ -17,13 +18,16 @@ type IRepositoryRegistry interface {
 }
 
 func NewRepositoryRegistry(db *gorm.DB) IRepositoryRegistry {
-	return &Registry{db: db}
+	return &Registry{
+		category: categoryRepo.NewCategoryRepository(db),
+		item:     itemRepo.NewItemRepository(db),
+	}
 }
 
 func (r *Registry) GetCategory() categoryRepo.ICategoryRepository {
-	return categoryRepo.NewCategoryRepository(r.db)
+	return r.category
 }
 
 func (r *Registry) GetItem() itemRepo.IItemRepository {
-	return itemRepo.NewItemRepository(r.db)
+	return r.item
 }

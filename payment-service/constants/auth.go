@@ -1,6 +1,8 @@
 package constants
 
+type ContextKey string
+
 const (
-	Token = "token"
-	User  = "user"
+	Token ContextKey = "token"
+	User  ContextKey = "user"
 )

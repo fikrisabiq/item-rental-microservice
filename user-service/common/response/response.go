@@ -45,10 +45,8 @@ func HttpResponse(param ParamHTTPResp) {
 	message := errConstant.ErrInternalServerError.Error()
 	if param.Message != nil {
 		message = *param.Message
-	} else if param.Err != nil {
-		if errConstant.ErrMapping(param.Err) {
-			message = param.Err.Error()
-		}
+	} else if errConstant.ErrMapping(param.Err) {
+		message = param.Err.Error()
 	}
 
 	param.Gin.JSON(param.Code, Response{

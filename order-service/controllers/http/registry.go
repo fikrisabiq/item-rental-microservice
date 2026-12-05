@@ -6,7 +6,7 @@ import (
 )
 
 type Registry struct {
-	service services.IServiceRegistry
+	order controllers.IOrderController
 }
 
 type IControllerRegistry interface {
@@ -14,9 +14,11 @@ type IControllerRegistry interface {
 }
 
 func NewControllerRegistry(service services.IServiceRegistry) IControllerRegistry {
-	return &Registry{service: service}
+	return &Registry{
+		order: controllers.NewOrderController(service),
+	}
 }
 
 func (r *Registry) GetOrder() controllers.IOrderController {
-	return controllers.NewOrderController(r.service)
+	return r.order
 }

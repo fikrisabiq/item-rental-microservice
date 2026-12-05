@@ -32,7 +32,11 @@ func (o *OrderHistoryRepository) Create(
 		Status:  param.Status,
 	}
 
-	err := tx.
+	db := tx
+	if db == nil {
+		db = o.db
+	}
+	err := db.
 		WithContext(ctx).
 		Create(orderHistory).
 		Error

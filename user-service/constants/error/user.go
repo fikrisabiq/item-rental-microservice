@@ -4,7 +4,6 @@ import "errors"
 
 var (
 	ErrUserNotFound         = errors.New("user not found")
-	ErrPasswordIncorrect    = errors.New("password incorrect")
 	ErrInvalidCredentials   = errors.New("invalid username or password")
 	ErrUsernameExist        = errors.New("username already exist")
 	ErrEmailExist           = errors.New("email already exist")
@@ -14,7 +13,6 @@ var (
 
 var UserErrors = []error{
 	ErrUserNotFound,
-	ErrPasswordIncorrect,
 	ErrInvalidCredentials,
 	ErrUsernameExist,
 	ErrEmailExist,

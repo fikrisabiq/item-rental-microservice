@@ -3,6 +3,7 @@ package repositories
 import (
 	"context"
 	"errors"
+	"strings"
 	errWrap "user-service/common/error"
 	errConstant "user-service/constants/error"
 	"user-service/domain/dto"
@@ -131,12 +132,16 @@ func (r *UserRepository) FindByEmail(ctx context.Context, email string) (*models
 
 	return &user, nil
 }
-func (r *UserRepository) FindByUUID(ctx context.Context, uuid string) (*models.User, error) {
+func (r *UserRepository) FindByUUID(ctx context.Context, userUUID string) (*models.User, error) {
+	parsed, err := uuid.Parse(strings.TrimSpace(userUUID))
+	if err != nil {
+		return nil, errConstant.ErrInvalidUUID
+	}
 	var user models.User
 
-	err := r.db.WithContext(ctx).
+	err = r.db.WithContext(ctx).
 		Preload("Role").
-		Where("uuid = ?", uuid).
+		Where("uuid = ?", parsed.String()).
 		First(&user).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {

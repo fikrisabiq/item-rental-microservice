@@ -6,7 +6,7 @@ import (
 )
 
 type Registry struct {
-	service services.IServiceRegistry
+	payment kafka.IPaymentKafka
 }
 
 type IKafkaRegistry interface {
@@ -14,9 +14,11 @@ type IKafkaRegistry interface {
 }
 
 func NewKafkaRegistry(service services.IServiceRegistry) IKafkaRegistry {
-	return &Registry{service: service}
+	return &Registry{
+		payment: kafka.NewPaymentKafka(service),
+	}
 }
 
 func (r *Registry) GetPayment() kafka.IPaymentKafka {
-	return kafka.NewPaymentKafka(r.service)
+	return r.payment
 }

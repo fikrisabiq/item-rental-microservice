@@ -136,16 +136,8 @@ func BindFromConsul(dest any, endPoint, path string) error {
 	return nil
 }
 
-func add1(a int) int {
-	return a + 1
-}
-
 func GeneratePDFFromHTML(ctx context.Context, htmlTemplate string, data any) ([]byte, error) {
-	funcMap := template.FuncMap{
-		"add1": add1,
-	}
-
-	tmpl, err := template.New("htmlTemplate").Funcs(funcMap).Parse(htmlTemplate)
+	tmpl, err := template.New("htmlTemplate").Parse(htmlTemplate)
 	if err != nil {
 		return nil, err
 	}

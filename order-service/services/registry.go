@@ -7,8 +7,7 @@ import (
 )
 
 type Registry struct {
-	repository repositories.IRepositoryRegistry
-	client     clients.IClientRegistry
+	order services.IOrderService
 }
 
 type IServiceRegistry interface {
@@ -16,9 +15,11 @@ type IServiceRegistry interface {
 }
 
 func NewServiceRegistry(repository repositories.IRepositoryRegistry, client clients.IClientRegistry) IServiceRegistry {
-	return &Registry{repository: repository, client: client}
+	return &Registry{
+		order: services.NewOrderService(repository, client),
+	}
 }
 
 func (r *Registry) GetOrder() services.IOrderService {
-	return services.NewOrderService(r.repository, r.client)
+	return r.order
 }

@@ -6,7 +6,7 @@ import (
 )
 
 type Registry struct {
-	service services.IServiceRegistry
+	payment controllers.IPaymentController
 }
 
 type IControllerRegistry interface {
@@ -14,9 +14,11 @@ type IControllerRegistry interface {
 }
 
 func NewControllerRegistry(service services.IServiceRegistry) IControllerRegistry {
-	return &Registry{service: service}
+	return &Registry{
+		payment: controllers.NewPaymentController(service),
+	}
 }
 
 func (r *Registry) GetPayment() controllers.IPaymentController {
-	return controllers.NewPaymentController(r.service)
+	return r.payment
 }

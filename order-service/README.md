@@ -23,7 +23,7 @@ order-service
 
 ## Skema Database
 
-- **`orders`**: `id`, `uuid`, `code`, `user_id`, `payment_id`, `amount`, `status`, `date`, `is_paid`, `paid_at`, `created_at`, `updated_at`
+- **`orders`**: `id`, `uuid`, `code`, `user_id`, `payment_id`, `amount`, `status`, `date`, `is_paid`, `stock_restored`, `paid_at`, `created_at`, `updated_at`
 - **`order_items`**: `id`, `order_id` (FK -> `orders.id`), `item_id`, `quantity`, `price`, `created_at`, `updated_at`
 - **`order_histories`**: `id`, `order_id` (FK -> `orders.id`), `status`, `created_at`, `updated_at`
 

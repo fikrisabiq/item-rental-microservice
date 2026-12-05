@@ -7,7 +7,7 @@ import (
 )
 
 type Registry struct {
-	db *gorm.DB
+	user repositories.IUserRepository
 }
 
 type IRepositoryRegistry interface {
@@ -15,9 +15,11 @@ type IRepositoryRegistry interface {
 }
 
 func NewRepositoryRegistry(db *gorm.DB) IRepositoryRegistry {
-	return &Registry{db: db}
+	return &Registry{
+		user: repositories.NewUserRepository(db),
+	}
 }
 
 func (r *Registry) GetUser() repositories.IUserRepository {
-	return repositories.NewUserRepository(r.db)
+	return r.user
 }

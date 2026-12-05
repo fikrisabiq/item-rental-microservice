@@ -131,9 +131,3 @@ func BindFromConsul(dest any, endPoint, path string) error {
 
 	return nil
 }
-
-func Recover() {
-	if r := recover(); r != nil {
-		logrus.Errorf("recovered from panic: %v", r)
-	}
-}

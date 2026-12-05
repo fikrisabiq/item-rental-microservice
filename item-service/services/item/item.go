@@ -425,7 +425,7 @@ func (i *ItemService) UpdateStatus(ctx context.Context, request *dto.UpdateItemS
 
 func (i *ItemService) AdjustStock(ctx context.Context, request *dto.AdjustItemStockRequest) error {
 	if request == nil || len(request.Items) == 0 {
-		return errConstant.ErrInvalidUUID
+		return errItem.ErrItemInvalidQuantity
 	}
 
 	action := strings.ToLower(strings.TrimSpace(request.Action))

@@ -6,7 +6,7 @@ import (
 )
 
 type Registry struct {
-	repository repositories.IRepositoryRegistry
+	user services.IUserService
 }
 
 type IServiceRegistry interface {
@@ -14,9 +14,11 @@ type IServiceRegistry interface {
 }
 
 func NewServiceRegistry(repository repositories.IRepositoryRegistry) IServiceRegistry {
-	return &Registry{repository: repository}
+	return &Registry{
+		user: services.NewUserService(repository),
+	}
 }
 
 func (r *Registry) GetUser() services.IUserService {
-	return services.NewUserService(r.repository)
+	return r.user
 }

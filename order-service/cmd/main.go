@@ -43,6 +43,13 @@ var command = &cobra.Command{
 		if err != nil {
 			panic(err)
 		}
+		if sqlDB, dbErr := db.DB(); dbErr == nil {
+			defer func() {
+				if closeErr := sqlDB.Close(); closeErr != nil {
+					logrus.Errorf("failed to close database pool: %v", closeErr)
+				}
+			}()
+		}
 
 		tz := strings.TrimSpace(os.Getenv("TZ"))
 		if tz == "" {
@@ -152,6 +159,9 @@ func buildRateLimiter(maxReq float64, windowSeconds int) *limiter.Limiter {
 }
 
 func buildHttpServer(controller controllers.IControllerRegistry, client clients.IClientRegistry) *http.Server {
+	if !strings.EqualFold(config.Config.AppEnv, "local") {
+		gin.SetMode(gin.ReleaseMode)
+	}
 	router := gin.New()
 	router.Use(gin.Logger())
 	router.Use(middlewares.HandlePanic())
@@ -197,15 +207,15 @@ func corsMiddleware(allowedOrigins []string) gin.HandlerFunc {
 	}
 
 	return func(c *gin.Context) {
+		c.Writer.Header().Add("Vary", "Origin")
 		origin := c.GetHeader("Origin")
 		if origin != "" {
 			if _, ok := allowed[origin]; ok {
 				c.Writer.Header().Set("Access-Control-Allow-Origin", origin)
-				c.Writer.Header().Set("Vary", "Origin")
+				c.Writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, PATCH, OPTIONS")
+				c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 			}
 		}
-		c.Writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, PATCH, OPTIONS")
-		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 		if c.Request.Method == http.MethodOptions {
 			c.AbortWithStatus(http.StatusNoContent)
 			return

@@ -7,7 +7,9 @@ import (
 )
 
 type Registry struct {
-	db *gorm.DB
+	db             *gorm.DB
+	payment        repositories.IPaymentRepository
+	paymentHistory repositories2.IPaymentHistoryRepository
 }
 
 type IRepositoryRegistry interface {
@@ -17,15 +19,19 @@ type IRepositoryRegistry interface {
 }
 
 func NewRepositoryRegistry(db *gorm.DB) IRepositoryRegistry {
-	return &Registry{db: db}
+	return &Registry{
+		db:             db,
+		payment:        repositories.NewPaymentRepository(db),
+		paymentHistory: repositories2.NewPaymentHistoryRepository(db),
+	}
 }
 
 func (r *Registry) GetPayment() repositories.IPaymentRepository {
-	return repositories.NewPaymentRepository(r.db)
+	return r.payment
 }
 
 func (r *Registry) GetPaymentHistory() repositories2.IPaymentHistoryRepository {
-	return repositories2.NewPaymentHistoryRepository(r.db)
+	return r.paymentHistory
 }
 
 func (r *Registry) GetTx() *gorm.DB {

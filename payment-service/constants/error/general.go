@@ -8,20 +8,15 @@ var (
 	ErrTooManyRequests     = errors.New("too many requests")
 	ErrUnauthorized        = errors.New("unauthorized")
 	ErrInvalidToken        = errors.New("invalid token")
-	ErrInvalidUploadFile   = errors.New("invalid upload file")
-	ErrSizeTooBig          = errors.New("size too big")
 	ErrForbidden           = errors.New("forbidden")
 	ErrInvalidUUID         = errors.New("invalid uuid format")
 )
 
 var GeneralErrors = []error{
 	ErrInternalServerError,
-	ErrSQLError,
 	ErrTooManyRequests,
 	ErrUnauthorized,
 	ErrInvalidToken,
-	ErrInvalidUploadFile,
-	ErrSizeTooBig,
 	ErrForbidden,
 	ErrInvalidUUID,
 }

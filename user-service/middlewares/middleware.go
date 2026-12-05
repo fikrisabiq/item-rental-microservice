@@ -146,7 +146,6 @@ func validateBearerToken(c *gin.Context, token string) error {
 	reqCtx := context.WithValue(c.Request.Context(), constants.UserLogin, claims.User)
 	reqCtx = context.WithValue(reqCtx, constants.Token, tokenString)
 	c.Request = c.Request.WithContext(reqCtx)
-	c.Set(constants.Token, tokenString)
 	return nil
 }
 
@@ -159,13 +158,13 @@ func Authentication() gin.HandlerFunc {
 			return
 		}
 
-		err = validateBearerToken(c, token)
+		err = validateAPIKey(c)
 		if err != nil {
 			responseUnauthorized(c, err.Error())
 			return
 		}
 
-		err = validateAPIKey(c)
+		err = validateBearerToken(c, token)
 		if err != nil {
 			responseUnauthorized(c, err.Error())
 			return

@@ -486,8 +486,12 @@ func (p *PaymentService) produceToKafka(
 		Name: p.mapTransactionStatusToEvent(normalizedStatus),
 	}
 
+	sender := strings.TrimSpace(config2.Config.AppName)
+	if sender == "" {
+		sender = "payment-service"
+	}
 	metadata := dto.KafkaMetaData{
-		Sender:    "payment-service",
+		Sender:    sender,
 		SendingAt: time.Now().Format(time.RFC3339),
 	}
 

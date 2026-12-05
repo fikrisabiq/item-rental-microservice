@@ -8,7 +8,10 @@ import (
 )
 
 type Registry struct {
-	db *gorm.DB
+	db           *gorm.DB
+	order        orderRepo.IOrderRepository
+	orderItem    orderItemRepo.IOrderItemRepository
+	orderHistory orderHistoryRepo.IOrderHistoryRepository
 }
 
 type IRepositoryRegistry interface {
@@ -19,19 +22,24 @@ type IRepositoryRegistry interface {
 }
 
 func NewRepositoryRegistry(db *gorm.DB) IRepositoryRegistry {
-	return &Registry{db: db}
+	return &Registry{
+		db:           db,
+		order:        orderRepo.NewOrderRepository(db),
+		orderItem:    orderItemRepo.NewOrderItemRepository(db),
+		orderHistory: orderHistoryRepo.NewOrderHistoryRepository(db),
+	}
 }
 
 func (r *Registry) GetOrder() orderRepo.IOrderRepository {
-	return orderRepo.NewOrderRepository(r.db)
+	return r.order
 }
 
 func (r *Registry) GetOrderItem() orderItemRepo.IOrderItemRepository {
-	return orderItemRepo.NewOrderItemRepository(r.db)
+	return r.orderItem
 }
 
 func (r *Registry) GetOrderHistory() orderHistoryRepo.IOrderHistoryRepository {
-	return orderHistoryRepo.NewOrderHistoryRepository(r.db)
+	return r.orderHistory
 }
 
 func (r *Registry) GetTx() *gorm.DB {

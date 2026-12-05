@@ -127,6 +127,9 @@ func (i *ItemClient) GetItemByUUID(ctx context.Context, itemUUID uuid.UUID) (*It
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("item response: %v", response.Message)
 	}
+	if len(bodyBytes) == 0 {
+		return nil, errors.New("item response: empty body")
+	}
 
 	return &response.Data, nil
 }

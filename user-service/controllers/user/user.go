@@ -49,7 +49,6 @@ func httpStatusForError(err error) int {
 	switch {
 	case errors.Is(err, errConstant.ErrUnauthorized),
 		errors.Is(err, errConstant.ErrInvalidToken),
-		errors.Is(err, errConstant.ErrPasswordIncorrect),
 		errors.Is(err, errConstant.ErrInvalidCredentials):
 		return http.StatusUnauthorized
 	case errors.Is(err, errConstant.ErrForbidden):

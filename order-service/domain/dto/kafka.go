@@ -15,9 +15,3 @@ type KafkaBody[T any] struct {
 	Type DataType `json:"type"`
 	Data T        `json:"data"`
 }
-
-type KafkaMessage[T any] struct {
-	Event    KafkaEvent    `json:"event"`
-	Metadata KafkaMetaData `json:"metadata"`
-	Body     KafkaBody[T]  `json:"body"`
-}

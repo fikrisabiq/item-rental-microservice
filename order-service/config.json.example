@@ -9,14 +9,14 @@
   "database": {
     "host": "localhost",
     "port": 5432,
-    "name": "",
+    "name": "order_service",
     "username": "",
     "password": "",
     "sslMode": "disable",
     "maxOpenConnections": 10,
-    "maxLifeTimeConnection": 10,
+    "maxLifeTimeConnection": 300,
     "maxIdleConnections": 10,
-    "maxIdleTime": 10
+    "maxIdleTime": 60
   },
   "rateLimiterMaxRequest": 1000,
   "rateLimiterTimeSecond": 60,
@@ -38,7 +38,7 @@
   },
   "kafka": {
     "brokers": ["localhost:9092"],
-    "timeoutInMS": 5000,
+    "timeoutInMs": 5000,
     "maxRetry": 3,
     "maxWaitTimeInMs": 500,
     "maxProcessingTimeInMs": 10000,

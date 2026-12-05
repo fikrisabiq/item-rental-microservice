@@ -14,7 +14,6 @@ var (
 
 var GeneralErrors = []error{
 	ErrInternalServerError,
-	ErrSQLError,
 	ErrTooManyRequests,
 	ErrUnauthorized,
 	ErrInvalidToken,

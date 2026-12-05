@@ -31,6 +31,7 @@ type OrderResponse struct {
 }
 
 type OrderByUserIDResponse struct {
+	UUID        uuid.UUID                   `json:"uuid"`
 	Code        string                      `json:"code"`
 	Amount      string                      `json:"amount"`
 	Status      constants.OrderStatusString `json:"status"`

@@ -54,7 +54,11 @@ func (o *OrderItemRepository) FindByOrderIDWithTx(
 }
 
 func (o *OrderItemRepository) Create(ctx context.Context, tx *gorm.DB, request []models.OrderItem) error {
-	err := tx.
+	db := tx
+	if db == nil {
+		db = o.db
+	}
+	err := db.
 		WithContext(ctx).
 		Create(&request).
 		Error

@@ -9,10 +9,9 @@ import (
 )
 
 type Response struct {
-	Status  string  `json:"status"`
-	Message string  `json:"message"`
-	Data    any     `json:"data"`
-	Token   *string `json:"token,omitempty"`
+	Status  string `json:"status"`
+	Message string `json:"message"`
+	Data    any    `json:"data"`
 }
 
 type ParamHTTPResp struct {
@@ -21,7 +20,6 @@ type ParamHTTPResp struct {
 	Message *string
 	Gin     *gin.Context
 	Data    any
-	Token   *string
 }
 
 func HttpResponse(param ParamHTTPResp) {
@@ -36,7 +34,6 @@ func HttpResponse(param ParamHTTPResp) {
 			Status:  constants.Success,
 			Message: message,
 			Data:    param.Data,
-			Token:   param.Token,
 		})
 		return
 	}
@@ -44,10 +41,8 @@ func HttpResponse(param ParamHTTPResp) {
 	message := errConstant.ErrInternalServerError.Error()
 	if param.Message != nil {
 		message = *param.Message
-	} else if param.Err != nil {
-		if errConstant.ErrMapping(param.Err) {
-			message = param.Err.Error()
-		}
+	} else if errConstant.ErrMapping(param.Err) {
+		message = param.Err.Error()
 	}
 
 	param.Gin.JSON(param.Code, Response{

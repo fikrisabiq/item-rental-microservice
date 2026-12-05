@@ -4,7 +4,7 @@ FROM surnet/alpine-wkhtmltopdf:3.20.2-0.12.6-full AS wkhtmltopdf
 # --- Tahap 2: Builder ---
 FROM golang:1.27-alpine AS builder
 
-RUN apk update && apk add --no-cache git openssh tzdata
+RUN apk update && apk add --no-cache git tzdata
 
 WORKDIR /app
 
@@ -59,5 +59,8 @@ COPY --from=builder --chown=appuser:appuser /app/template /app/template
 USER appuser
 
 EXPOSE 8003
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD curl -fsS http://127.0.0.1:8003/ >/dev/null || exit 1
 
 ENTRYPOINT ["/app/payment-service"]

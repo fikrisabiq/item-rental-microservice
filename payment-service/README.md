@@ -25,7 +25,7 @@ payment-service
 
 ## Skema Database
 
-- **`payments`**: `id`, `uuid`, `order_id`, `amount`, `status`, `payment_link`, `invoice_link`, `va_number`, `bank`, `acquirer`, `transaction_id`, `description`, `paid_at`, `expired_at`, `created_at`, `updated_at`
+- **`payments`**: `id`, `uuid`, `order_id`, `user_id`, `amount`, `status`, `kafka_published_status`, `payment_link`, `invoice_link`, `va_number`, `bank`, `acquirer`, `transaction_id`, `description`, `paid_at`, `expired_at`, `created_at`, `updated_at`
 - **`payment_histories`**: `id`, `payment_id` (FK -> `payments.id`), `status`, `created_at`, `updated_at`
 
 ## Integrasi Layanan
@@ -39,9 +39,9 @@ payment-service
 ## Endpoint API (`/api/v1`)
 
 ### Payment (`/api/v1/payment`)
-- `GET /api/v1/payment` — Daftar pembayaran dengan pagination & filter *(Admin)*
+- `GET /api/v1/payment` — Daftar pembayaran dengan pagination & sorting *(Admin)*
 - `GET /api/v1/payment/:uuid` — Detail pembayaran berdasarkan UUID *(Admin, Customer)*
-- `POST /api/v1/payment` — Buat transaksi & payment link Midtrans *(Customer)*
+- `POST /api/v1/payment` — Buat transaksi & payment link Midtrans *(Internal HMAC + Customer JWT)*
 - `POST /api/v1/payment/webhook` — Webhook notifikasi status pembayaran dari Midtrans *(terverifikasi SHA-512 signature & validasi nominal)*
 
 ## Cara Setup
@@ -66,7 +66,7 @@ cp ../.env.example .env
 
 ### Development (Hot Reload)
 ```bash
-# Jalankan hanya saat pertama kali setup atau setelah menambah dependensi baru
+# Jalankan sekali saat setup awal untuk menginstal air
 make watch-prepare
 
 # Jalankan server dengan hot reload

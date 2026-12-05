@@ -202,6 +202,7 @@ func (o *OrderService) GetOrderByUserID(ctx context.Context) ([]dto.OrderByUserI
 		}
 
 		orderLists = append(orderLists, dto.OrderByUserIDResponse{
+			UUID:        item.UUID,
 			Code:        item.Code,
 			Amount:      util.RupiahFormat(&item.Amount),
 			Status:      item.Status.GetStatusString(),

@@ -64,7 +64,7 @@ cp ../.env.example .env
 
 ### Development (Hot Reload)
 ```bash
-# Jalankan hanya saat pertama kali setup atau setelah menambah dependensi baru
+# Jalankan sekali saat setup awal untuk menginstal air
 make watch-prepare
 
 # Jalankan server dengan hot reload
